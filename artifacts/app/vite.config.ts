@@ -1,8 +1,8 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
-import { viteStaticCopy } from "vite-plugin-static-copy";
+import fs from "fs";
 import javascriptObfuscator from "vite-plugin-javascript-obfuscator";
 import { compression } from "vite-plugin-compression2";
 
@@ -18,8 +18,55 @@ const basePath = process.env.BASE_PATH || "/";
 
 const isProd = process.env.NODE_ENV === "production";
 
-const epoxyDist = path.relative(import.meta.dirname, path.resolve(import.meta.dirname, "node_modules", "@mercuryworkshop", "epoxy-transport", "dist")).replace(/\\/g, "/");
-const driftDist = path.relative(import.meta.dirname, path.resolve(import.meta.dirname, "node_modules", "@allegedcarrot4", "drift")).replace(/\\/g, "/");
+// Transport assets that live in node_modules but must be served from the app
+// root. `vite-plugin-static-copy` preserves the source directory structure, so
+// these landed at `epoxy/node_modules/@mercuryworkshop/epoxy-transport/dist/…`
+// instead of `epoxy/index.mjs` — the exact path the app imports — so the Epoxy
+// transport 404ed in production. Copy them explicitly instead.
+const transportAssets: Array<{ from: string; to: string }> = [
+  {
+    from: path.resolve(
+      import.meta.dirname,
+      "node_modules",
+      "@mercuryworkshop",
+      "epoxy-transport",
+      "dist",
+      "index.mjs"
+    ),
+    to: "epoxy/index.mjs",
+  },
+  {
+    from: path.resolve(import.meta.dirname, "node_modules", "@allegedcarrot4", "drift", "drift_wasm_bg.wasm"),
+    to: "drift/drift_wasm_bg.wasm",
+  },
+];
+
+function transportAssetsPlugin(): Plugin {
+  return {
+    name: "transport-assets",
+    // Dev: serve the same URLs so the transports work without a build.
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url || "").split("?")[0];
+        const asset = transportAssets.find((a) => `/${a.to}` === url);
+        if (!asset) return next();
+        res.setHeader("Content-Type", asset.to.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+        fs.createReadStream(asset.from)
+          .on("error", () => next())
+          .pipe(res);
+      });
+    },
+    // Build: write them into the output next to the files copied from public/.
+    writeBundle(options) {
+      const outDir = options.dir || path.resolve(import.meta.dirname, "dist/public");
+      for (const asset of transportAssets) {
+        const dest = path.join(outDir, asset.to);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(asset.from, dest);
+      }
+    },
+  };
+}
 
 // Middleware to prevent SPA fallback for font files
 function fontFallbackMiddleware() {
@@ -47,12 +94,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
-    viteStaticCopy({
-      targets: [
-        { src: epoxyDist + "/index.mjs", dest: "epoxy" },
-        { src: driftDist + "/drift_wasm_bg.wasm", dest: "drift" },
-      ],
-    }),
+    transportAssetsPlugin(),
     fontFallbackMiddleware(),
     ...(isProd ? [javascriptObfuscator({
       include: [/\.js$/],
