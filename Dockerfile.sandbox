@@ -10,6 +10,11 @@ RUN corepack enable && corepack prepare pnpm@latest-10 --activate
 WORKDIR /app
 
 COPY . .
+
+# Railway clones without Git LFS: restore real binaries/images from the
+# pointer stubs before the build copies them into dist/.
+RUN node scripts/hydrate-lfs.mjs
+
 RUN rm -f pnpm-lock.yaml && pnpm install
 RUN BASE_PATH=/ NODE_ENV=production pnpm --filter @workspace/mockup-sandbox run build
 

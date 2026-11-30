@@ -4,6 +4,13 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
+    # See deploy/frontend/nginx.conf.template: the stock mime.types has no
+    # `.mjs`, and browsers refuse to import modules served as octet-stream.
+    types {
+        include /etc/nginx/mime.types;
+        text/javascript mjs;
+    }
+
     gzip on;
     gzip_vary on;
     gzip_comp_level 5;

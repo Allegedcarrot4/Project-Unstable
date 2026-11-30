@@ -51,17 +51,37 @@ function isMobileUA(ua) {
 }
 
 // Mutate the headers Scramjet is about to send to the target site. The worker
-// dispatches a "request" event with a plain object right before its bare fetch.
+// dispatches a "request" event right before its bare fetch. Depending on the
+// build, `requestHeaders` is either a plain lowercase-keyed object or a
+// ScramjetHeaders wrapper (`{ headers: {...}, set(k, v) }`), so handle both:
+// writing to the wrong shape silently does nothing.
 function normalizeRequestHeaders(headers) {
   try {
-    if (REAL_UA && !headers["user-agent"]) headers["user-agent"] = REAL_UA;
-    if (!headers["accept-language"]) headers["accept-language"] = ACCEPT_LANGUAGE;
+    if (!headers) return;
+    const wrapped = headers.headers && typeof headers.headers === "object";
+    const bag = wrapped ? headers.headers : headers;
+    const read = (key) => {
+      const v = bag[key];
+      if (v !== undefined) return v;
+      if (typeof headers.get === "function") {
+        try { return headers.get(key) ?? undefined; } catch { return undefined; }
+      }
+      return undefined;
+    };
+    const write = (key, value) => {
+      if (wrapped && typeof headers.set === "function") headers.set(key, value);
+      else bag[key] = value;
+    };
+
+    if (REAL_UA && !read("user-agent")) write("user-agent", REAL_UA);
+    if (!read("accept-language")) write("accept-language", ACCEPT_LANGUAGE);
+
     const major = chromiumMajor(REAL_UA);
-    const existing = headers["sec-ch-ua"] || "";
+    const existing = String(read("sec-ch-ua") || "");
     if (major && (!existing || !existing.includes(`v="${major}"`))) {
-      headers["sec-ch-ua"] = clientHintBrands(REAL_UA);
-      if (!headers["sec-ch-ua-mobile"]) headers["sec-ch-ua-mobile"] = isMobileUA(REAL_UA) ? "?1" : "?0";
-      if (!headers["sec-ch-ua-platform"]) headers["sec-ch-ua-platform"] = clientHintPlatform(REAL_UA);
+      write("sec-ch-ua", clientHintBrands(REAL_UA));
+      if (!read("sec-ch-ua-mobile")) write("sec-ch-ua-mobile", isMobileUA(REAL_UA) ? "?1" : "?0");
+      if (!read("sec-ch-ua-platform")) write("sec-ch-ua-platform", clientHintPlatform(REAL_UA));
     }
   } catch { /* never block a request on a header tweak */ }
 }

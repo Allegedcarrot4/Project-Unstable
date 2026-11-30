@@ -12,6 +12,12 @@ RUN corepack enable && corepack prepare pnpm@latest-10 --activate
 WORKDIR /app
 
 COPY . .
+
+# Railway clones without Git LFS, so LFS-tracked assets (scramjet.wasm.wasm,
+# drift_wasm_bg.wasm, *.png) arrive as pointer stubs. Replace them with the
+# real objects before the app build copies public/ into the image.
+RUN node scripts/hydrate-lfs.mjs
+
 RUN rm -f pnpm-lock.yaml && pnpm install
 ARG VITE_SUPABASE_URL=
 ARG VITE_SUPABASE_ANON_KEY=

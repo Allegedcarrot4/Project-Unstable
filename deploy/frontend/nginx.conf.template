@@ -9,6 +9,18 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
+    # nginx's stock mime.types has no entry for `.mjs`. Without this, module
+    # files (baremux/index.mjs, libcurl/index.mjs, epoxy/index.mjs) are served
+    # as `application/octet-stream`, and the browser refuses to import them:
+    # "Failed to load module script: Expected a JavaScript module script but the
+    # server responded with a MIME type of application/octet-stream".
+    # That made setTransport() fail, so every proxied page died with
+    # "there are no bare clients". Re-include the stock map and add .mjs.
+    types {
+        include /etc/nginx/mime.types;
+        text/javascript mjs;
+    }
+
     # Compress text assets on the fly. The proxy payload is large and static
     # (eggs/scramjet.all.js ~215 KB, uv.bundle.js ~373 KB, inject.js ~24 KB), so
     # this cuts first-load transfer roughly 3-4x for zero behavioural change.
