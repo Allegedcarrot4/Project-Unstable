@@ -9,17 +9,15 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
-    # nginx's stock mime.types has no entry for `.mjs`. Without this, module
-    # files (baremux/index.mjs, libcurl/index.mjs, epoxy/index.mjs) are served
-    # as `application/octet-stream`, and the browser refuses to import them:
+    # nginx's stock mime.types has no entry for `.mjs`. Without a type, module
+    # files (baremux/index.mjs, libcurl/index.mjs, epoxy/index.mjs) are served as
+    # `application/octet-stream`, and the browser refuses to import them:
     # "Failed to load module script: Expected a JavaScript module script but the
     # server responded with a MIME type of application/octet-stream".
     # That made setTransport() fail, so every proxied page died with
-    # "there are no bare clients". Re-include the stock map and add .mjs.
-    types {
-        include /etc/nginx/mime.types;
-        text/javascript mjs;
-    }
+    # "there are no bare clients". The asset location below sets the fallback
+    # type for these files (a nested `types { include … }` block is invalid —
+    # /etc/nginx/mime.types already contains its own `types { }` wrapper).
 
     # Compress text assets on the fly. The proxy payload is large and static
     # (eggs/scramjet.all.js ~215 KB, uv.bundle.js ~373 KB, inject.js ~24 KB), so
@@ -28,8 +26,8 @@ server {
     gzip_vary on;
     gzip_comp_level 5;
     gzip_min_length 1024;
-    gzip_types text/plain text/css text/xml application/javascript application/json
-               application/manifest+json image/svg+xml application/wasm;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript
+               application/json application/manifest+json image/svg+xml application/wasm;
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;
@@ -74,6 +72,10 @@ server {
     location ~* \.(?:js|mjs|css|woff2?|png|jpe?g|svg|webp|gif|wasm)$ {
         try_files $uri =404;
         expires 1y;
+        # `.mjs` is not in nginx's stock mime.types; without a type the browser
+        # refuses to import the module (application/octet-stream). Types from
+        # mime.types still win for every other extension listed here.
+        default_type text/javascript;
     }
 
     location / {
