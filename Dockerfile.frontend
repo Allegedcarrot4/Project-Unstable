@@ -29,7 +29,8 @@ RUN BASE_PATH=/ NODE_ENV=production \
 FROM nginx:alpine AS runner
 ENV PORT=7860 \
     BACKEND_URL=http://workspaceapi-server.railway.internal:3001 \
-    NGINX_ENVSUBST_FILTER="^(BACKEND_URL|PORT)$"
+    NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
+    NGINX_ENVSUBST_FILTER="^(BACKEND_URL|PORT|NGINX_LOCAL_RESOLVERS)$"
 
 COPY --from=builder /app/artifacts/app/dist/public/ /usr/share/nginx/html/
 COPY deploy/frontend/nginx.conf.template /etc/nginx/templates/default.conf.template

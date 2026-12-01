@@ -274,20 +274,47 @@ function injectFingerprint(response) {
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
-    // The tag is appended once the stream ends instead of being spliced in
-    // before `</body>`. That string also occurs inside inline scripts and
-    // comments (Google's installer page embeds `"</body></html>"` in its
-    // DOMPurify bundle), and a streamed transform only ever sees the current
-    // chunk, so the splice landed inside the script: its `</script>` cut the
-    // element short and the rest of the script rendered as page text.
+    // Inject right after `<head>` instead of appending after `</html>`.
+    //
+    // Appending only worked for small documents: on large streamed pages the
+    // parser has already finished the document when the trailing chunk arrives,
+    // so the element is discarded (the preload scanner still fetches inject.js,
+    // which is why it looked like it ran) and none of the spoofing applied.
+    // Splicing before `</body>` is also unsafe — that string occurs inside
+    // inline scripts and comments (Google's installer page embeds
+    // `"</body></html>"` in its DOMPurify bundle) and a chunked transform only
+    // sees the current chunk.
+    //
+    // `<head>` is the first tag in the document, so a small prefix buffer is
+    // enough to find it, and running before the page's own scripts means they
+    // observe the corrected values.
+    const HEAD_SCAN_LIMIT = 64 * 1024;
+    let injected = false;
+    let buffered = "";
+
     const transformed = new TransformStream({
       transform(chunk, controller) {
         const text = repairUrlEntities(decoder.decode(chunk, { stream: true }));
-        if (text) controller.enqueue(encoder.encode(text));
+        if (!text) return;
+        if (injected) { controller.enqueue(encoder.encode(text)); return; }
+
+        buffered += text;
+        const match = /<head(?:\s[^>]*)?>/i.exec(buffered);
+        if (match) {
+          const at = match.index + match[0].length;
+          controller.enqueue(encoder.encode(buffered.slice(0, at) + INJECT + buffered.slice(at)));
+          buffered = "";
+          injected = true;
+        } else if (buffered.length > HEAD_SCAN_LIMIT) {
+          // No head in sight: emit what we have and fall back to the tail.
+          controller.enqueue(encoder.encode(buffered));
+          buffered = "";
+        }
       },
       flush(controller) {
         const text = repairUrlEntities(decoder.decode());
-        controller.enqueue(encoder.encode(text + INJECT));
+        controller.enqueue(encoder.encode(buffered + text + (injected ? "" : INJECT)));
+        buffered = "";
       },
     });
 

@@ -12,10 +12,14 @@
         fetch("/ob-font-mappings.json").then(r => r.json()),
         fetch("/ob-font-reverse-mappings.json").then(r => r.json()),
       ]);
-      mappings = m;
-      reverseMappings = r;
-      enabled = true;
-      injectFontFace();
+      mappings = m && typeof m === "object" ? m : {};
+      reverseMappings = r && typeof r === "object" ? r : {};
+      // The mapping files are placeholders ({}) when the build had no base font
+      // to obfuscate. Enabling with an empty map would swap the whole UI to
+      // UnstableObf (which has no Latin glyphs) and add a no-op per-text-write
+      // cost, so only enable when there is something to map.
+      enabled = Object.keys(mappings).length > 0;
+      if (enabled) injectFontFace();
     } catch {}
   }
 
