@@ -19,6 +19,21 @@ const CATEGORY_LABELS: Record<ErrorCategory, string> = {
 
 const categoryLabel = (category: ErrorCategory) => CATEGORY_LABELS[category] ?? 'Unknown';
 
+// The proxy error page normally runs inside the app's own iframe and asks the
+// parent to open a blank tab. When the app itself is embedded, `parent` is the
+// external site: posting there would leak the request to it and nothing could
+// handle it, so only talk to a same-origin parent. Targeting the explicit
+// origin (instead of "*") also keeps the message off every other listener.
+function postToParent(message: unknown) {
+  try {
+    if (window.parent === window) return;
+    if (window.parent.location.origin !== window.location.origin) return;
+    window.parent.postMessage(message, window.location.origin);
+  } catch {
+    /* cross-origin parent: stay silent */
+  }
+}
+
 const cardStyle: React.CSSProperties = {
   background: `rgba(var(--rgb-bg-secondary, 17, 17, 17), 0.5)`,
   border: `1px solid var(--t-border, #1e1e1e)`,
@@ -240,7 +255,7 @@ export function ErrorScreen() {
                   <p style={{ fontSize: '0.7rem', fontWeight: 600, color: `var(--t-text, #e0e0e0)`, margin: '0 0 0.3rem', letterSpacing: '0.06em' }}>← Back</p>
                   <p style={{ fontSize: '0.6rem', color: `var(--t-text-muted, rgba(255,255,255,0.3))`, margin: 0 }}>Alt + ←</p>
                 </motion.button>
-                <motion.button whileHover={{ background: 'rgba(255,255,255,0.05)' }} onClick={() => window.parent.postMessage({ type: "unstable-navigate", action: "navigate", page: "newtab" }, "*")} style={{ ...cardStyle, padding: '1rem', textAlign: 'left', transition: 'all 0.2s' }}>
+                <motion.button whileHover={{ background: 'rgba(255,255,255,0.05)' }} onClick={() => postToParent({ type: "unstable-navigate", action: "navigate", page: "newtab" })} style={{ ...cardStyle, padding: '1rem', textAlign: 'left', transition: 'all 0.2s' }}>
                   <p style={{ fontSize: '0.7rem', fontWeight: 600, color: `var(--t-text, #e0e0e0)`, margin: '0 0 0.3rem', letterSpacing: '0.06em' }}>⌂ Home</p>
                   <p style={{ fontSize: '0.6rem', color: `var(--t-text-muted, rgba(255,255,255,0.3))`, margin: 0 }}>Alt + H</p>
                 </motion.button>

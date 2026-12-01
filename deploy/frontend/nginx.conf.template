@@ -40,9 +40,20 @@ server {
                application/json application/manifest+json image/svg+xml application/wasm;
 
     add_header X-Content-Type-Options nosniff always;
-    add_header X-Frame-Options SAMEORIGIN always;
+    # Deliberately no X-Frame-Options. It cannot express an allowlist
+    # (ALLOW-FROM is unsupported everywhere), and in browsers that still honour
+    # it, SAMEORIGIN would override the CSP allowlist below. Who may frame the
+    # app is controlled entirely by `frame-ancestors`; add partners there.
     add_header Referrer-Policy strict-origin-when-cross-origin always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' wss: ws: https:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self';" always;
+    # Keep powerful features on Unstable's own origin (and the same-origin
+    # proxied iframes inside it), but refuse to hand them to an embedder.
+    # Everything the app itself uses stays on `self`; only unused features are
+    # closed to `()`.
+    add_header Permissions-Policy "camera=(self), microphone=(self), geolocation=(self), fullscreen=(self), clipboard-read=(self), clipboard-write=(self), autoplay=(self), payment=(), usb=(), display-capture=(), publickey-credentials-get=()" always;
+    # `frame-ancestors` lists origins, not URLs: the embedder must be written
+    # without a trailing slash or browsers treat it as a path source and never
+    # match it. `'self'` keeps every in-app iframe working.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' wss: ws: https:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://lkssbtnxmejf.trickle.host;" always;
 
     location /api/ {
         proxy_pass $api_upstream;

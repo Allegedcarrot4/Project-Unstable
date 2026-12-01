@@ -4,6 +4,7 @@ import App from "./App";
 import { ErrorProvider } from "./lib/errorContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import PasswordGate from "./components/PasswordGate";
+import EmbedGate from "./components/EmbedGate";
 import "./index.css";
 
 // Respond to baremux SharedWorker "getPort" requests.
@@ -36,9 +37,16 @@ if (typeof navigator !== "undefined" && navigator.serviceWorker) {
   });
 }
 
-// Fallback for direct window messages from baremux
+// Fallback for direct window messages from baremux.
+//
+// Only our own document may ask for a transport port. The frontend now permits
+// one external origin to frame the app, so an unchecked listener would let that
+// parent post `getPort` into the frame and receive a bare-mux MessagePort —
+// i.e. proxy arbitrary requests through this browser and the Wisp relay. The
+// real (service-worker) path above is origin-checked by the platform and stays.
 window.addEventListener("message", (event) => {
   if (event.data?.type !== "getPort") return;
+  if (event.origin !== self.location.origin || event.source !== window) return;
   const port = event.ports?.[0] ?? event.data?.port;
   if (port) respondWithBareMuxPort(port);
 });
@@ -95,4 +103,11 @@ function RootApp() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<RootApp />);
+// EmbedGate wraps everything so a framed copy renders neither the password
+// prompt nor the app (and therefore starts no worker, tab or request) until the
+// visitor activates it. At top level it is a pass-through.
+createRoot(document.getElementById("root")!).render(
+  <EmbedGate>
+    <RootApp />
+  </EmbedGate>
+);

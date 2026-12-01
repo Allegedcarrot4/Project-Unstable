@@ -5078,6 +5078,19 @@ function BrowserApp({
 
   useEffect(() => {
     function handleMessage(e: MessageEvent) {
+      // Only our own document and the proxied iframes we created may drive the
+      // app. The frontend permits one external origin to frame Unstable, so an
+      // unchecked listener would let that parent post `unstable-navigate`,
+      // `unstable-download` or `unstable-permission-request` into the frame and
+      // make this visitor's browser act on its behalf.
+      if (e.origin !== location.origin) return;
+      if (e.source !== window) {
+        let owned = false;
+        for (const el of Object.values(iframeRefs.current)) {
+          if (el && el.contentWindow === e.source) { owned = true; break; }
+        }
+        if (!owned) return;
+      }
       if (e.data?.type === "unstable-permission-request") {
         pendingPermResolve.current = (allowed: boolean) => {
           const iframe = iframeRefs.current[activeTabId];
