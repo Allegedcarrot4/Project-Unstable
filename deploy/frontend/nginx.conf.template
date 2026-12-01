@@ -79,6 +79,16 @@ server {
         expires 7d;
     }
 
+    # Unhashed proxy scripts change with every release. The one-year cache below
+    # would pin an old worker or client script in browsers (an injected
+    # /inject.js served from cache keeps the previous spoofing logic running),
+    # so these always revalidate. Regex locations match in order: keep this
+    # above the hashed-asset rule.
+    location ~ ^/(sw\.js|s_sw\.js|inject\.js|ob-fonts\.js|panic\.js|uv\.config\.js|uv\.bundle\.js)$ {
+        try_files $uri =404;
+        expires -1;
+    }
+
     location ~* \.(?:js|mjs|css|woff2?|png|jpe?g|svg|webp|gif|wasm)$ {
         try_files $uri =404;
         expires 1y;

@@ -380,7 +380,14 @@ async function handleRequest(event) {
     // fetched by page script must not have a <script> appended.
     if (isDocumentNavigation(event.request)) response = await injectFingerprint(response);
   } else {
-    response = await fetch(request);
+    try {
+      response = await fetch(request);
+    } catch {
+      // A subresource that the network cannot reach must not reject
+      // respondWith: the browser turns that into an opaque ERR_FAILED with no
+      // detail (and a page error). Answer with a plain 502 instead.
+      return new Response("Network error", { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
   }
 
   if (isBareRequest(reqUrl)) {
@@ -401,6 +408,10 @@ async function handleRequest(event) {
 }
 
 self.addEventListener("fetch", (event) => {
+  // Service workers only receive http(s) requests from the page, but browser
+  // extensions can inject requests with other schemes; `fetch()` rejects those
+  // with "Failed to fetch" and the rejection surfaces as a page error.
+  if (!/^https?:/i.test(event.request.url)) return;
   event.respondWith(handleRequest(event));
 });
 
