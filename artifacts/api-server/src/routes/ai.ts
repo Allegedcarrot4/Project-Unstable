@@ -84,47 +84,72 @@ const aiRoute: FastifyPluginAsync = async (app) => {
     }
 
     try {
-      const model = mode === "think" ? "openai/gpt-oss-20b" : "llama-3.1-8b-instant";
+      const modelChain = mode === "think"
+        ? ["openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+        : ["llama-3.1-8b-instant", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"];
       const temperature = mode === "think" ? 0.3 : 0.6;
       const maxTokens = mode === "think" ? 1100 : 700;
-      const upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          temperature,
-          max_tokens: maxTokens,
-          messages: [
-            {
-              role: "system",
-              content:
-                mode === "think"
-                  ? "You are Unstable AI in think mode. Spend more effort on reasoning, stay concise where possible, and use plain text only."
-                  : "You are Unstable AI in fast mode. Be concise, helpful, and confident. Use plain text only.",
-            },
-            ...sanitizedMessages,
-          ],
-        }),
-      });
 
-      const data = (await upstream.json().catch(() => null)) as
-        | { error?: { message?: string }; choices?: Array<{ message?: { content?: string } }> }
-        | null;
+      let lastError: { status: number; message: string } | null = null;
 
-      if (!upstream.ok) {
-        const message = data?.error?.message || "Groq request failed.";
-        return reply.status(upstream.status).send({ error: message });
+      // Groq retires models without warning: the fast model started answering
+      // `The model \`llama-3.1-8b-instant\` does not exist or you do not have
+      // access to it`, which surfaced to users as a broken chat. Walk a short
+      // fallback chain, but only for model-availability errors — a rate limit or
+      // a malformed request must be reported as-is.
+      for (const model of modelChain) {
+        const upstream = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            temperature,
+            max_tokens: maxTokens,
+            messages: [
+              {
+                role: "system",
+                content:
+                  mode === "think"
+                    ? "You are Unstable AI in think mode. Spend more effort on reasoning, stay concise where possible, and use plain text only."
+                    : "You are Unstable AI in fast mode. Be concise, helpful, and confident. Use plain text only.",
+              },
+              ...sanitizedMessages,
+            ],
+          }),
+        });
+
+        const data = (await upstream.json().catch(() => null)) as
+          | { error?: { message?: string }; choices?: Array<{ message?: { content?: string } }> }
+          | null;
+
+        if (!upstream.ok) {
+          const message = data?.error?.message || "Groq request failed.";
+          const modelUnavailable =
+            upstream.status === 404 ||
+            /does not exist|decommissioned|not found|do not have access/i.test(message);
+          if (!modelUnavailable) {
+            return reply.status(upstream.status).send({ error: message });
+          }
+          logger.warn({ model, status: upstream.status, message }, "Groq model unavailable; trying the next one");
+          lastError = { status: upstream.status, message };
+          continue;
+        }
+
+        const content = data?.choices?.[0]?.message?.content?.trim();
+        if (!content) {
+          lastError = { status: 502, message: "Groq returned an empty response." };
+          continue;
+        }
+
+        return reply.send({ content, model, mode });
       }
 
-      const content = data?.choices?.[0]?.message?.content?.trim();
-      if (!content) {
-        return reply.status(502).send({ error: "Groq returned an empty response." });
-      }
-
-      return reply.send({ content, model, mode });
+      return reply
+        .status(lastError?.status ?? 502)
+        .send({ error: lastError?.message ?? "No AI model is available right now." });
     } catch (err) {
       logger.error({ err }, "Groq chat request failed");
       return reply.status(502).send({ error: "Unable to reach Groq right now." });
