@@ -4,7 +4,7 @@
  * The allowance is 10 credits per UTC day with no carry-over, and a prompt is
  * priced by how much you send: one credit per 320 characters, doubled in Think
  * mode. All of that is enforced by the API server and stored per account in
- * Supabase (`deploy/supabase/ai-usage.sql`), so clearing browser storage or
+ * Supabase, so clearing browser storage or
  * switching devices does not reset it.
  *
  * This module only holds the shared rules and the shapes the UI renders; the

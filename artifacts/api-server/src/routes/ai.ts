@@ -12,7 +12,7 @@ type ChatMode = "fast" | "think";
 // ─── AI credits ───────────────────────────────────────────────────────────────
 // Same rules as the app (artifacts/app/src/lib/ai-quota.ts): 10 credits per UTC
 // day, no carry-over, one credit per 320 characters of the prompt, Think mode
-// costs double. The counter lives in Supabase (deploy/supabase/ai-usage.sql) so
+// costs double. The counter lives in Supabase so
 // it follows the account across devices instead of a browser's localStorage.
 // Keep these two constants in sync with the client.
 const AI_DAILY_CREDITS = 10;
@@ -52,7 +52,7 @@ function pricePrompt(messages: ChatMessage[], mode: ChatMode): number {
 
 /**
  * True when Supabase does not have the quota table/function yet (the SQL in
- * deploy/supabase/ai-usage.sql has not been run). PostgREST reports this as a
+ * the credit schema has not been applied in Supabase). PostgREST reports this as a
  * schema-cache miss rather than a Postgres error code, so check both.
  */
 function isMissingQuotaStorage(error: unknown): boolean {
@@ -161,7 +161,7 @@ const aiRoute: FastifyPluginAsync = async (app) => {
       return reply.send({ quota: await readQuota(auth.user.id) });
     } catch (err) {
       if (isMissingQuotaStorage(err)) {
-        logger.error({ err }, "AI quota storage is missing; run deploy/supabase/ai-usage.sql");
+        logger.error({ err }, "AI quota storage is missing; apply the AI credit schema in Supabase");
         return reply.send({ quota: null, enforced: false });
       }
       logger.error({ err }, "Failed to read AI quota");
@@ -241,9 +241,9 @@ const aiRoute: FastifyPluginAsync = async (app) => {
       charged = true;
     } catch (err) {
       if (isMissingQuotaStorage(err)) {
-        // Deploying before the SQL has been run must not take AI offline; log it
+        // Deploying before the schema is applied must not take AI offline; log it
         // loudly and fall back to the per-IP rate limit only.
-        logger.error({ err }, "AI quota storage is missing; AI is running without a credit limit. Run deploy/supabase/ai-usage.sql");
+        logger.error({ err }, "AI quota storage is missing; AI is running without a credit limit. Apply the AI credit schema in Supabase");
       } else {
         logger.error({ err }, "Failed to spend AI credits");
         return reply.status(502).send({ error: "Unable to check AI credits right now." });

@@ -168,12 +168,12 @@ mode costs double. The counter is stored per account in Supabase, so it follows
 the user across devices; the API server is the only writer and enforces it
 before calling the model.
 
-One-time setup, in the Supabase dashboard:
-
-1. Open **SQL Editor → New query**.
-2. Paste the contents of [`deploy/supabase/ai-usage.sql`](deploy/supabase/ai-usage.sql) and run it.
-3. Nothing else: the API server already has `SUPABASE_SERVICE_ROLE_KEY`, and the
-   table is closed to browser roles.
+One-time setup, in the Supabase dashboard: run the AI credit schema in **SQL
+Editor → New query** — a `public.ai_usage` table (`user_id`, `day`, `used`) and
+an atomic `public.ai_consume(uuid, integer, integer)` function that spends a
+credit only when the daily limit would not be exceeded. The schema is kept out
+of this repository; the API server already has `SUPABASE_SERVICE_ROLE_KEY`, and
+the table is closed to browser roles.
 
 Until that SQL is run the API logs a configuration error and AI still answers,
 but without a credit limit. `GET /api/ai/quota` returns the current counter and
