@@ -53,7 +53,7 @@ server {
     # `frame-ancestors` lists origins, not URLs: the embedder must be written
     # without a trailing slash or browsers treat it as a path source and never
     # match it. `'self'` keeps every in-app iframe working.
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' wss: ws: https:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://lkssbtnxmejf.trickle.host;" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' wss: ws: https:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://lkssbtnxmejf.trickle.host https://y7c1z2r9ri.youware.app;" always;
 
     location /api/ {
         proxy_pass $api_upstream;

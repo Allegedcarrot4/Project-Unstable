@@ -5,6 +5,8 @@
  * conversation shape and the request helper.
  */
 
+import { supabase } from "../supabase";
+
 export interface AIMessage {
   id: string;
   role: "user" | "assistant";
@@ -17,6 +19,29 @@ export interface AIConversationRecord {
   id: string;
   title: string | null;
   created_at: string;
+}
+
+/** Allowance snapshot reported by the API after a request. */
+export interface AiQuotaSnapshot {
+  used: number;
+  limit: number;
+  remaining: number;
+  resetsAt: number;
+}
+
+/**
+ * A request rejected because the account is out of credits. Carries the fresh
+ * snapshot so the UI can show exactly how much is left (the local copy may be
+ * stale if another device spent some).
+ */
+export class AiQuotaError extends Error {
+  quota: AiQuotaSnapshot | null;
+
+  constructor(message: string, quota: AiQuotaSnapshot | null = null) {
+    super(message);
+    this.name = "AiQuotaError";
+    this.quota = quota;
+  }
 }
 
 export const AI_MODES: Record<AIMode, { label: string; model: string; hint: string }> = {
@@ -41,18 +66,52 @@ export function buildConversationTitle(text: string) {
   return trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
 }
 
-export async function sendAiChat(messages: AIMessage[], mode: AIMode): Promise<string> {
+export async function sendAiChat(
+  messages: AIMessage[],
+  mode: AIMode
+): Promise<{ content: string; quota: AiQuotaSnapshot | null }> {
+  const headers = await aiRequestHeaders();
   const res = await fetch("/api/ai/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify({
       mode,
       messages: messages.map(({ role, content }) => ({ role, content })),
     }),
   });
 
-  const data = (await res.json().catch(() => null)) as { content?: string; error?: string } | null;
-  if (!res.ok) throw new Error(data?.error || "The AI request failed.");
+  const data = (await res.json().catch(() => null)) as
+    | { content?: string; error?: string; quota?: AiQuotaSnapshot | null }
+    | null;
+
+  if (!res.ok) {
+    const message = data?.error || "The AI request failed.";
+    if (data?.quota) throw new AiQuotaError(message, data.quota);
+    throw new Error(message);
+  }
   if (!data?.content) throw new Error("The AI response was empty.");
-  return data.content;
+  return { content: data.content, quota: data.quota ?? null };
+}
+
+/** Today's allowance for the signed-in account, straight from the server. */
+export async function fetchAiQuota(): Promise<AiQuotaSnapshot | null> {
+  const headers = await aiRequestHeaders();
+  const res = await fetch("/api/ai/quota", { headers, cache: "no-store" });
+  const data = (await res.json().catch(() => null)) as
+    | { quota?: AiQuotaSnapshot | null }
+    | null;
+  if (!res.ok) return null;
+  return data?.quota ?? null;
+}
+
+/**
+ * The server keeps the counter per account, so it must know who is asking.
+ * Sending the Supabase access token also stops anyone from spending someone
+ * else's credits or bypassing the limit with a forged user id.
+ */
+async function aiRequestHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error("Sign in to use Unstable AI.");
+  return { Authorization: `Bearer ${token}` };
 }

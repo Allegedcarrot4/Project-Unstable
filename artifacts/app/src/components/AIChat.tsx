@@ -26,8 +26,10 @@ import { supabase } from "../supabase"
 import { cn } from "@/lib/utils"
 import {
   AI_MODES,
+  AiQuotaError,
   aiMessageId,
   buildConversationTitle,
+  fetchAiQuota,
   isPersistedMessageId,
   sendAiChat,
   type AIConversationRecord,
@@ -87,7 +89,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { AttachmentFile, AttachmentRemove } from "@/components/ui/attachment"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { estimateCreditCost, formatQuotaReset, readAiQuota, recordAiUsage } from "@/lib/ai-quota"
+import { estimateCreditCost, formatQuotaReset, quotaFromSnapshot, quotaFromUsed, type AiQuota } from "@/lib/ai-quota"
 import { motion } from "motion/react"
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion"
 
@@ -183,7 +185,7 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
   const [loading, setLoading] = React.useState(false)
   const [booting, setBooting] = React.useState(true)
   const [error, setError] = React.useState("")
-  const [quota, setQuota] = React.useState(() => readAiQuota(user.id))
+  const [quota, setQuota] = React.useState<AiQuota>(() => quotaFromUsed(0))
   const { spring, transition } = useMotionTokens()
   const reduceMotion = useShouldReduceMotion()
   const [mode, setMode] = React.useState<AIMode>(() => {
@@ -212,6 +214,23 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
       /* ignore */
     }
   }, [mode])
+
+  /* ── AI allowance ─────────────────────────────────────────────────────── */
+  // The counter lives in Supabase and the server is the only writer, so read
+  // the authoritative value on mount instead of trusting a local cache.
+  React.useEffect(() => {
+    let cancelled = false
+    void fetchAiQuota()
+      .then(snapshot => {
+        if (!cancelled && snapshot) setQuota(quotaFromSnapshot(snapshot))
+      })
+      .catch(() => {
+        /* the chat surfaces the sign-in/network error when it matters */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [user.id])
 
   /* ── Load conversations ───────────────────────────────────────────────── */
 
@@ -360,34 +379,6 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
     if (updateError) setError(updateError.message)
   }
 
-  async function generateTitle(conversationId: string, userPrompt: string, aiResponse: string) {
-    try {
-      const res = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "fast",
-          messages: [
-            {
-              role: "system",
-              content:
-                "Generate a concise title under 6 words for this conversation based on the first user message and AI response. Reply with only the title, no quotes or extra text.",
-            },
-            { role: "user", content: userPrompt },
-            { role: "assistant", content: aiResponse },
-          ],
-        }),
-      })
-      const data = (await res.json().catch(() => null)) as { content?: string } | null
-      if (data?.content) {
-        const title = data.content.trim().replace(/^["'\s]+|["'\s]+$/g, "").slice(0, 60)
-        if (title) void updateConversationTitle(conversationId, title)
-      }
-    } catch {
-      /* title generation is best effort */
-    }
-  }
-
   /* ── Sending ──────────────────────────────────────────────────────────── */
 
   async function sendMessage(rawPrompt?: string) {
@@ -397,13 +388,12 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
     if (!prompt || loading || booting) return
 
     // Price the prompt before touching the conversation: big prompts and Think
-    // mode spend more of the strict daily allowance.
+    // mode spend more of the strict daily allowance. This is only a fast local
+    // check; the API server re-prices and enforces it against Supabase.
     const cost = estimateCreditCost(prompt, mode)
-    const freshQuota = readAiQuota(user.id)
-    if (cost > freshQuota.remaining) {
-      setQuota(freshQuota)
+    if (cost > quota.remaining) {
       setError(
-        `Not enough credits. This prompt costs ${cost}, you have ${freshQuota.remaining} left. Resets in ${formatQuotaReset(freshQuota.resetsAt)}.`
+        `Not enough credits. This prompt costs ${cost}, you have ${quota.remaining} left. Resets in ${formatQuotaReset(quota.resetsAt)}.`
       )
       return
     }
@@ -431,7 +421,6 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
     setAttachment(null)
     setError("")
     setLoading(true)
-    setQuota(recordAiUsage(user.id, cost))
 
     try {
       const { data: userRow, error: insertError } = await supabase
@@ -445,7 +434,8 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
       if (userRow?.id) replaceMessageId(userMessage.id, userRow.id as string)
 
       const history = [...messages, userMessage].slice(-16)
-      const content = await sendAiChat(history, mode)
+      const { content, quota: nextQuota } = await sendAiChat(history, mode)
+      if (nextQuota) setQuota(quotaFromSnapshot(nextQuota))
       const assistantMessage: AIMessage = { id: aiMessageId(), role: "assistant", content }
       setMessages(prev => [...prev, assistantMessage])
 
@@ -459,11 +449,11 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
 
       const conversation = conversations.find(item => item.id === conversationId)
       if (conversation && conversation.title === "New chat") {
-        const tempTitle = buildConversationTitle(typed || "Attachment")
-        void updateConversationTitle(conversationId, tempTitle)
-        void generateTitle(conversationId, prompt, content)
+        void updateConversationTitle(conversationId, buildConversationTitle(typed || "Attachment"))
       }
     } catch (err) {
+      // A rejection for lack of credits carries the server's fresh counter.
+      if (err instanceof AiQuotaError && err.quota) setQuota(quotaFromSnapshot(err.quota))
       setError(err instanceof Error ? err.message : "Unable to get a response right now.")
     } finally {
       setLoading(false)
@@ -566,7 +556,8 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
     setLoading(true)
     try {
       const history = messages.slice(0, lastAssistantIndex > 0 ? lastAssistantIndex - 1 : 0)
-      const content = await sendAiChat([...history, lastUserMessage], mode)
+      const { content, quota: nextQuota } = await sendAiChat([...history, lastUserMessage], mode)
+      if (nextQuota) setQuota(quotaFromSnapshot(nextQuota))
       const assistantMessage: AIMessage = { id: aiMessageId(), role: "assistant", content }
       setMessages(prev => [...prev, assistantMessage])
       if (activeId) {
@@ -582,6 +573,7 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
         }
       }
     } catch (err) {
+      if (err instanceof AiQuotaError && err.quota) setQuota(quotaFromSnapshot(err.quota))
       setError(err instanceof Error ? err.message : "Failed to regenerate.")
     } finally {
       setLoading(false)

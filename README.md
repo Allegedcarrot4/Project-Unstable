@@ -154,9 +154,38 @@ Set these in your deployment platform's environment/secrets panel:
 | `BACKEND_URL` | Frontend-only hosting | Reachable HTTP origin of a separately hosted backend. Combined hosting configures its local backend automatically. |
 | `PASSWORD` | No | Optional password users must enter to access Unstable. If unset, no password screen is shown. |
 | `SESSION_SECRET` | No | Optional but recommended for production session hardening. |
-| `SUPABASE_SERVICE_ROLE_KEY` | No | Required for server-side auth features. |
+| `SUPABASE_SERVICE_ROLE_KEY` | No | Required for server-side auth features and the AI credit counter. |
 | `VITE_SUPABASE_URL` | Frontend build arg | Supabase project URL. Falls back to built-in default. |
 | `VITE_SUPABASE_ANON_KEY` | Frontend build arg | Supabase anon key. Falls back to built-in default. |
+
+---
+
+## AI credits
+
+Unstable AI has a strict allowance of **10 credits per UTC day**, with no
+carry-over. A prompt costs one credit per 320 characters (minimum 1) and Think
+mode costs double. The counter is stored per account in Supabase, so it follows
+the user across devices; the API server is the only writer and enforces it
+before calling the model.
+
+One-time setup, in the Supabase dashboard:
+
+1. Open **SQL Editor → New query**.
+2. Paste the contents of [`deploy/supabase/ai-usage.sql`](deploy/supabase/ai-usage.sql) and run it.
+3. Nothing else: the API server already has `SUPABASE_SERVICE_ROLE_KEY`, and the
+   table is closed to browser roles.
+
+Until that SQL is run the API logs a configuration error and AI still answers,
+but without a credit limit. `GET /api/ai/quota` returns the current counter and
+`POST /api/ai/chat` requires a Supabase access token (`Authorization: Bearer`).
+
+## Embedding
+
+`deploy/frontend/nginx.conf.template` controls who may frame the app through the
+`frame-ancestors` CSP directive (currently `'self'`,
+`https://lkssbtnxmejf.trickle.host` and `https://y7c1z2r9ri.youware.app`). Add
+partner origins without a trailing slash. A framed copy shows an activation
+screen and starts nothing until the visitor enables it.
 
 ---
 
