@@ -401,10 +401,6 @@ function isValidEmail(value: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 }
 
-function usernameToAuthEmail(username: string) {
-  return `${normalizeUsername(username)}@unstableuser.com`;
-}
-
 async function readJson<T>(res: Response): Promise<T | null> {
   return res.json().catch(() => null) as Promise<T | null>;
 }
@@ -446,21 +442,6 @@ async function fetchDeviceBanStatus(): Promise<{ banned: boolean; reason: string
   } catch (err) {
     console.warn("Device ban check failed; continuing sign-in.", err);
     return { banned: false, reason: null };
-  }
-}
-
-async function resolveAuthEmail(username: string): Promise<string | null> {
-  try {
-    const res = await fetch("/api/auth/resolve-username", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username }),
-    });
-    const data = await readJson<{ email?: string }>(res);
-    const email = data?.email?.trim();
-    return res.ok && email ? email : null;
-  } catch {
-    return null;
   }
 }
 
@@ -1569,7 +1550,6 @@ function AccountAuthScreen({
       if (username.includes("@")) throw new Error("Enter your username only, not an email address.");
       const cleanUsername = normalizeUsername(username);
       if (cleanUsername.length < 3) throw new Error("Username must be at least 3 valid characters.");
-      const authEmail = usernameToAuthEmail(cleanUsername);
       const deviceStatus = await fetchDeviceBanStatus();
       if (deviceStatus.banned) {
         throw new Error(deviceStatus.reason ? `This device is banned: ${deviceStatus.reason}` : "This device is banned.");
@@ -1609,25 +1589,26 @@ function AccountAuthScreen({
         return;
       }
 
-      const signInEmails = [authEmail];
-      const resolvedEmail = await resolveAuthEmail(cleanUsername);
-      if (resolvedEmail && resolvedEmail.toLowerCase() !== authEmail.toLowerCase()) {
-        signInEmails.push(resolvedEmail);
+      // The username -> email mapping stays on the server. Send the credentials
+      // and get a session back; the browser never learns the account's real
+      // email address, even for a username that exists.
+      const signInRes = await fetch("/api/auth/sign-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: cleanUsername, password }),
+      });
+      const signInBody = await readJson<{ access_token?: string; refresh_token?: string; error?: string }>(signInRes);
+      if (!signInRes.ok || !signInBody?.access_token || !signInBody.refresh_token) {
+        throw new Error(signInBody?.error || "Incorrect username or password.");
       }
 
-      let data: { session: Session | null; user: User | null } | null = null;
-      let signInError: Error | null = null;
-      for (const email of signInEmails) {
-        const result = await supabase.auth.signInWithPassword({ email, password });
-        if (!result.error && result.data.session && result.data.user) {
-          data = result.data;
-          signInError = null;
-          break;
-        }
-        signInError = result.error ?? new Error("Sign in failed.");
-      }
-      if (signInError) throw signInError;
-      if (!data?.session || !data.user) throw new Error("Sign in failed.");
+      const { data: sessionData, error: sessionError } = await supabase.auth.setSession({
+        access_token: signInBody.access_token,
+        refresh_token: signInBody.refresh_token,
+      });
+      if (sessionError) throw sessionError;
+      const data = { session: sessionData.session, user: sessionData.user };
+      if (!data.session || !data.user) throw new Error("Sign in failed.");
 
       const profile = await fetchProfile(data.user.id);
       if (!profile) {

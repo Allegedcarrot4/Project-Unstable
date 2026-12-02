@@ -15,6 +15,19 @@ export function hasDeviceHashSecret(): boolean {
   return Boolean(process.env.DEVICE_ID_HMAC_SECRET?.trim() || process.env.SESSION_SECRET?.trim());
 }
 
+/** Supabase project URL, from either the server or the frontend variable name. */
+export function getSupabaseUrl(): string | null {
+  return process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim() || null;
+}
+
+/**
+ * Public (anon) key. Only used for the password grant on `/auth/sign-in`, where
+ * Supabase requires the client key even though the server makes the call.
+ */
+export function getSupabaseAnonKey(): string | null {
+  return process.env.SUPABASE_ANON_KEY?.trim() || process.env.VITE_SUPABASE_ANON_KEY?.trim() || null;
+}
+
 export function getSupabaseAdmin() {
   if (adminClient) return adminClient;
 

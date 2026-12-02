@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import {
   getAuthedUser,
   getSupabaseAdmin,
+  getSupabaseAnonKey,
+  getSupabaseUrl,
   hasDeviceHashSecret,
   hasSupabaseAdminConfig,
   hashDeviceId,
@@ -59,6 +61,37 @@ setInterval(() => {
     if (now >= entry.resetAt) authRateMap.delete(ip);
   }
 }, AUTH_RATE_WINDOW_MS * 2);
+
+// ─── Sign-in rate limiter ─────────────────────────────────────────────────────
+// Two windows: one per username (stops guessing a single account's password)
+// and a looser one per IP (stops spraying many usernames from one host). The
+// IP window is deliberately generous because a school or office shares one
+// address between every visitor.
+const SIGN_IN_WINDOW_MS = 10 * 60_000;
+const SIGN_IN_MAX_PER_USERNAME = 8;
+const SIGN_IN_MAX_PER_IP = 40;
+const signInRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkSignInRateLimit(key: string, max: number): { allowed: boolean; resetIn: number } {
+  const now = Date.now();
+  const entry = signInRateMap.get(key);
+  if (!entry || now >= entry.resetAt) {
+    signInRateMap.set(key, { count: 1, resetAt: now + SIGN_IN_WINDOW_MS });
+    return { allowed: true, resetIn: SIGN_IN_WINDOW_MS };
+  }
+  if (entry.count >= max) {
+    return { allowed: false, resetIn: entry.resetAt - now };
+  }
+  entry.count++;
+  return { allowed: true, resetIn: entry.resetAt - now };
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of signInRateMap) {
+    if (now >= entry.resetAt) signInRateMap.delete(key);
+  }
+}, SIGN_IN_WINDOW_MS * 2);
 
 const authRoute: FastifyPluginAsync = async (app) => {
   app.get("/auth/password-status", async (_req, reply) => {
@@ -166,39 +199,101 @@ const authRoute: FastifyPluginAsync = async (app) => {
     }
   });
 
-  app.post("/auth/resolve-username", async (req, reply) => {
+  /**
+   * Username + password sign-in.
+   *
+   * Accounts are identified by a username, but Supabase Auth stores the real
+   * email, so the username -> email mapping has to happen somewhere. It happens
+   * here and never leaves the server. The browser only learns whether the
+   * credentials were valid, which is all a login form needs. Doing the lookup in
+   * the browser (the old `/auth/resolve-username`) handed anyone who guessed a
+   * username that account's real email address.
+   */
+  app.post("/auth/sign-in", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+
+    const body = (req.body as any) ?? {};
+    const username = normalizeUsername(body.username);
+    const password = typeof body.password === "string" ? body.password : "";
+
+    // Identical answer for "no such username" and "wrong password", so this
+    // cannot be used to find out which accounts exist.
+    const rejection = { error: "Incorrect username or password." };
+
+    if (username.length < 3 || !password) {
+      return reply.status(401).send(rejection);
+    }
+    if (!hasSupabaseAdminConfig()) {
+      return reply.status(503).send({ error: "Sign-in is not available right now." });
+    }
+
+    const supabaseUrl = getSupabaseUrl();
+    const anonKey = getSupabaseAnonKey();
+    if (!supabaseUrl || !anonKey) {
+      return reply.status(503).send({ error: "Sign-in is not available right now." });
+    }
+
+    const clientIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown";
+    const perIp = checkSignInRateLimit(`ip:${clientIp}`, SIGN_IN_MAX_PER_IP);
+    const perUsername = checkSignInRateLimit(`username:${username}`, SIGN_IN_MAX_PER_USERNAME);
+    const blocked = !perIp.allowed ? perIp : !perUsername.allowed ? perUsername : null;
+    if (blocked) {
+      const retryAfter = Math.ceil(blocked.resetIn / 1000);
+      reply.header("Retry-After", retryAfter);
+      return reply.status(429).send({
+        error: `Too many sign-in attempts. Try again in ${Math.ceil(retryAfter / 60)} minutes.`,
+      });
+    }
+
     try {
-      if (!hasSupabaseAdminConfig()) {
-        return reply.status(404).send({ error: "Account lookup is unavailable." });
-      }
-
-      const username = normalizeUsername((req.body as any)?.username);
-      if (username.length < 3) {
-        return reply.status(400).send({ error: "Enter a valid username." });
-      }
-
-      const supabase = getSupabaseAdmin();
-      const { data: profile, error: profileError } = await supabase
+      const admin = getSupabaseAdmin();
+      const { data: profile, error: profileError } = (await admin
         .from("profiles")
         .select("id")
         .eq("username", username)
-        .maybeSingle() as any;
+        .maybeSingle()) as any;
 
       if (profileError) throw profileError;
-      if (!profile?.id) {
-        return reply.status(404).send({ error: "No account found for that username." });
+
+      let accountEmail: string | null = null;
+      if (profile?.id) {
+        const { data: lookedUp } = await admin.auth.admin.getUserById(profile.id);
+        accountEmail = lookedUp?.user?.email?.trim() || null;
       }
 
-      const { data, error } = await supabase.auth.admin.getUserById(profile.id);
-      const email = data.user?.email?.trim();
-      if (error || !email) {
-        return reply.status(404).send({ error: "No account found for that username." });
+      // Older accounts were created with `<username>@unstableuser.com` as the
+      // auth address, so try that too; a missing profile simply skips it.
+      const candidates = [...new Set([accountEmail, `${username}@unstableuser.com`])].filter(
+        (email): email is string => Boolean(email)
+      );
+
+      for (const email of candidates) {
+        const tokenRes = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+          method: "POST",
+          headers: { apikey: anonKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+
+        const session = (await tokenRes.json().catch(() => null)) as
+          | { access_token?: string; refresh_token?: string; expires_in?: number; token_type?: string }
+          | null;
+
+        if (!tokenRes.ok || !session?.access_token || !session?.refresh_token) continue;
+
+        // The session, not the email: that is all the client needs, and it is
+        // what `supabase.auth.setSession` accepts.
+        return reply.send({
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+          expires_in: session.expires_in ?? null,
+          token_type: session.token_type ?? "bearer",
+        });
       }
 
-      return reply.send({ email });
+      return reply.status(401).send(rejection);
     } catch (err) {
-      logger.warn({ err }, "Username lookup unavailable");
-      return reply.status(404).send({ error: "No account found for that username." });
+      logger.warn({ err }, "Sign-in lookup failed");
+      return reply.status(503).send({ error: "Sign-in is not available right now." });
     }
   });
 

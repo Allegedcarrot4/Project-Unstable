@@ -59,10 +59,6 @@ Thumbs.db
 .cache/
 .local/
 
-# Local-only deploy material
-# The AI credit schema is applied in the Supabase dashboard and is deliberately
-# not committed; see "AI credits" in README.md.
-/deploy/supabase/
 .agents/
 
 # Environment Variables
