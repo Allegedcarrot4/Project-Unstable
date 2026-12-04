@@ -235,6 +235,12 @@ impl WispHandle {
         });
     }
 
+    /// Remove every header with this name (case-insensitive).
+    pub fn remove_header(&mut self, name: &str) {
+        self.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case(name));
+    }
+
     #[must_use]
     pub fn headers(&self) -> &[Header] {
         &self.headers
@@ -597,6 +603,166 @@ impl WispHandle {
     ) -> Result<(Response, Box<dyn IoStream>)> {
         perform_http1(stream, parsed, self).await
     }
+
+    /// Perform a request and return as soon as the response head arrives.
+    ///
+    /// The body is pulled lazily through [`StreamingResponse::next_chunk`],
+    /// so callers can hand bytes to the page while the origin is still
+    /// sending. Redirects are **not** followed here: the response is returned
+    /// as the origin sent it, which is what `bare-mux`/UV expect (they follow
+    /// redirects themselves). Use [`WispHandle::perform`] when you need the
+    /// handle to follow them internally.
+    pub async fn perform_stream(&mut self) -> Result<StreamingResponse> {
+        let url = self
+            .url
+            .as_deref()
+            .ok_or_else(|| Error::Config("no URL set".into()))?
+            .to_string();
+        let parsed = parse_url(&url)?;
+        let key = connection_key(&parsed);
+
+        let (stream, reused) = match self
+            .pool
+            .as_ref()
+            .and_then(|pool| pool.get(&key, parsed.port))
+        {
+            Some(stream) => (stream, true),
+            None => {
+                let raw = self.open_raw(&parsed).await?;
+                (self.wrap_tls(raw, &parsed).await?, false)
+            }
+        };
+
+        let head = match self.send_head(stream, &parsed).await {
+            Ok(head) => head,
+            // A pooled connection may have been closed by the origin between
+            // our reuse check and the write. Retry once on a fresh stream.
+            Err(_) if reused => {
+                let raw = self.open_raw(&parsed).await?;
+                let stream = self.wrap_tls(raw, &parsed).await?;
+                self.send_head(stream, &parsed).await?
+            }
+            Err(error) => return Err(error),
+        };
+
+        Ok(StreamingResponse::new(
+            head,
+            self.pool.clone(),
+            key,
+            parsed.port,
+        ))
+    }
+
+    async fn send_head(
+        &self,
+        stream: Box<dyn IoStream>,
+        parsed: &ParsedUrl,
+    ) -> Result<crate::http1::ResponseHead<Box<dyn IoStream>>> {
+        let req = build_request(self, parsed)?;
+        crate::http1::send_request_stream(stream, &req, self.general.max_response_size)
+            .await
+            .map_err(|e| Error::Internal(format!("http1: {e}")))
+    }
+}
+
+/// A response head plus a lazily-pulled body.
+///
+/// Returned by [`WispHandle::perform_stream`]. Once the body is fully drained
+/// (or [`StreamingResponse::cancel`] is called) the underlying connection is
+/// either returned to the pool or dropped.
+pub struct StreamingResponse {
+    pub status: u16,
+    pub headers: Vec<Header>,
+    body: Option<crate::http1::BodyReader<Box<dyn IoStream>>>,
+    reusable: bool,
+    pool: Option<Arc<ConnectionPool>>,
+    key: String,
+    port: u16,
+}
+
+impl std::fmt::Debug for StreamingResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamingResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("reusable", &self.reusable)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamingResponse {
+    fn new(
+        head: crate::http1::ResponseHead<Box<dyn IoStream>>,
+        pool: Option<Arc<ConnectionPool>>,
+        key: String,
+        port: u16,
+    ) -> Self {
+        let reusable = head.body.reusable();
+        let no_body = matches!(head.status.as_u16(), 101 | 204 | 205 | 304)
+            || head.status.is_informational();
+        let mut headers = Vec::with_capacity(head.headers.len());
+        for (name, value) in &head.headers {
+            let name = name.as_str();
+            // The body arrives as a stream, so framing headers no longer
+            // describe what the caller will read. `content-encoding` is kept
+            // so the caller can decode the stream (unless there is no body).
+            if name.eq_ignore_ascii_case("content-length")
+                || name.eq_ignore_ascii_case("transfer-encoding")
+                || (no_body && name.eq_ignore_ascii_case("content-encoding"))
+            {
+                continue;
+            }
+            headers.push(Header {
+                name: name.to_string(),
+                value: value.to_str().unwrap_or("").to_string(),
+            });
+        }
+        Self {
+            status: head.status.as_u16(),
+            headers,
+            body: Some(head.body),
+            reusable,
+            pool,
+            key,
+            port,
+        }
+    }
+
+    /// Pull the next chunk of the (still encoded) body.
+    ///
+    /// `None` means end of body. Returns an error if the connection dies
+    /// mid-body or the response exceeds the configured size limit.
+    pub async fn next_chunk(&mut self, max: usize) -> Result<Option<Vec<u8>>> {
+        let Some(mut reader) = self.body.take() else {
+            return Ok(None);
+        };
+
+        match reader.next_chunk(max).await {
+            Ok(Some(chunk)) => {
+                self.body = Some(reader);
+                Ok(Some(chunk.to_vec()))
+            }
+            Ok(None) => {
+                let reusable = self.reusable && reader.reusable();
+                let stream = reader.into_inner();
+                if reusable {
+                    if let Some(pool) = &self.pool {
+                        pool.put(&self.key, self.port, stream);
+                    }
+                }
+                Ok(None)
+            }
+            Err(error) => {
+                // `reader` is dropped here, closing the connection.
+                Err(Error::Internal(format!("http1 body: {error}")))
+            }
+        }
+    }
+
+    /// Abandon the body and close the connection.
+    pub fn cancel(&mut self) {
+        self.body = None;
+    }
 }
 
 fn connection_key(parsed: &ParsedUrl) -> String {
@@ -616,64 +782,9 @@ async fn perform_http1<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    use crate::http1::{send_request, Http1Request};
+    use crate::http1::send_request;
 
-    // Build headers.
-    let mut headers = http::HeaderMap::new();
-    let host_value = if (parsed.scheme == UrlScheme::Http && parsed.port == 80)
-        || (parsed.scheme == UrlScheme::Https && parsed.port == 443)
-    {
-        parsed.host.clone()
-    } else {
-        format!("{}:{}", parsed.host, parsed.port)
-    };
-    headers.insert(
-        http::header::HOST,
-        http::HeaderValue::from_str(&host_value)
-            .map_err(|e| Error::Config(format!("bad host header: {e}")))?,
-    );
-    for h in &handle.headers {
-        let name = http::header::HeaderName::from_bytes(h.name.as_bytes())
-            .map_err(|e| Error::Config(format!("bad header name {:?}: {e}", h.name)))?;
-        let value = http::HeaderValue::from_str(&h.value)
-            .map_err(|e| Error::Config(format!("bad header value: {e}")))?;
-        headers.append(name, value);
-    }
-    if !headers.contains_key(http::header::USER_AGENT) {
-        headers.insert(
-            http::header::USER_AGENT,
-            http::HeaderValue::from_str(&handle.general.user_agent)
-                .map_err(|e| Error::Config(format!("bad user-agent: {e}")))?,
-        );
-    }
-    if !headers.contains_key(http::header::ACCEPT_ENCODING) {
-        if let Some(v) = crate::compression::accept_encoding_header(handle.general.compression) {
-            headers.insert(http::header::ACCEPT_ENCODING, http::HeaderValue::from_static(v));
-        }
-    }
-    if !headers.contains_key(http::header::CONNECTION) {
-        headers.insert(
-            http::header::CONNECTION,
-            http::HeaderValue::from_static("keep-alive"),
-        );
-    }
-
-    let method_bytes = handle.method.as_str().as_bytes();
-    let method = http::Method::from_bytes(method_bytes)
-        .map_err(|e| Error::Config(format!("bad method {:?}: {e}", handle.method)))?;
-
-    let body_bytes: bytes::Bytes = match &handle.body {
-        Body::Empty => bytes::Bytes::new(),
-        Body::Bytes(v) => bytes::Bytes::copy_from_slice(v),
-        Body::Text(s) => bytes::Bytes::copy_from_slice(s.as_bytes()),
-    };
-
-    let req = Http1Request {
-        method,
-        path: parsed.path.clone(),
-        headers,
-        body: body_bytes,
-    };
+    let req = build_request(handle, parsed)?;
 
     let resp = send_request(&mut stream, &req, handle.general.max_response_size)
         .await
@@ -718,6 +829,65 @@ where
         },
         stream,
     ))
+}
+
+/// Build the wire request for one hop. Shared by the buffered and streaming
+/// paths so both send identical headers.
+fn build_request(handle: &WispHandle, parsed: &ParsedUrl) -> Result<crate::http1::Http1Request> {
+    let mut headers = http::HeaderMap::new();
+    let host_value = if (parsed.scheme == UrlScheme::Http && parsed.port == 80)
+        || (parsed.scheme == UrlScheme::Https && parsed.port == 443)
+    {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    };
+    headers.insert(
+        http::header::HOST,
+        http::HeaderValue::from_str(&host_value)
+            .map_err(|e| Error::Config(format!("bad host header: {e}")))?,
+    );
+    for h in &handle.headers {
+        let name = http::header::HeaderName::from_bytes(h.name.as_bytes())
+            .map_err(|e| Error::Config(format!("bad header name {:?}: {e}", h.name)))?;
+        let value = http::HeaderValue::from_str(&h.value)
+            .map_err(|e| Error::Config(format!("bad header value: {e}")))?;
+        headers.append(name, value);
+    }
+    if !headers.contains_key(http::header::USER_AGENT) {
+        headers.insert(
+            http::header::USER_AGENT,
+            http::HeaderValue::from_str(&handle.general.user_agent)
+                .map_err(|e| Error::Config(format!("bad user-agent: {e}")))?,
+        );
+    }
+    if !headers.contains_key(http::header::ACCEPT_ENCODING) {
+        if let Some(v) = crate::compression::accept_encoding_header(handle.general.compression) {
+            headers.insert(http::header::ACCEPT_ENCODING, http::HeaderValue::from_static(v));
+        }
+    }
+    if !headers.contains_key(http::header::CONNECTION) {
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("keep-alive"),
+        );
+    }
+
+    let method = http::Method::from_bytes(handle.method.as_str().as_bytes())
+        .map_err(|e| Error::Config(format!("bad method {:?}: {e}", handle.method)))?;
+
+    let body = match &handle.body {
+        Body::Empty => bytes::Bytes::new(),
+        Body::Bytes(v) => bytes::Bytes::copy_from_slice(v),
+        Body::Text(s) => bytes::Bytes::copy_from_slice(s.as_bytes()),
+    };
+
+    Ok(crate::http1::Http1Request {
+        method,
+        path: parsed.path.clone(),
+        headers,
+        body,
+    })
 }
 
 fn is_redirect_status(status: u16) -> bool {

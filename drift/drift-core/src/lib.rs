@@ -16,7 +16,9 @@ pub mod wisp;
 pub mod ws;
 
 pub use error::{Error, Result};
-pub use handle::{Body, Header, IoStream, Method, WispHandle, Opt, OptValue, Response};
+pub use handle::{
+    Body, Header, IoStream, Method, Opt, OptValue, Response, StreamingResponse, WispHandle,
+};
 
 /// Sanity function.
 #[must_use]

@@ -48,6 +48,103 @@ function normalizeHeaders(headers) {
   return out;
 }
 
+const DECODABLE_ENCODINGS = new Set(["gzip", "x-gzip", "deflate"]);
+
+// `DecompressionStream` handles gzip/deflate natively; brotli/zstd do not
+// exist there, so drift is asked for gzip and anything unexpected falls back
+// to the buffered (Rust-decoded) path.
+function canDecode(encoding) {
+  return DECODABLE_ENCODINGS.has(encoding) && typeof DecompressionStream !== "undefined";
+}
+
+function toReadable(body) {
+  if (body == null) return null;
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) return body;
+  if (typeof body.next === "function") {
+    // wasm `DriftBody`: pull exactly one chunk per ReadableStream pull, so the
+    // page's read pace becomes the origin's read pace (end-to-end backpressure).
+    return new ReadableStream(
+      {
+        async pull(controller) {
+          try {
+            const chunk = await body.next(65536);
+            if (chunk) controller.enqueue(chunk);
+            else controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+        cancel() {
+          if (typeof body.cancel === "function") body.cancel();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+  }
+  return null;
+}
+
+function cancelBody(body) {
+  try {
+    if (body && typeof body.cancel === "function") body.cancel();
+  } catch {
+    /* already closed */
+  }
+}
+
+// A passthrough for `rest` that first re-emits `chunk` (the peeked one).
+function prepend(chunk, rest) {
+  const reader = rest.getReader();
+  let sent = false;
+  return new ReadableStream(
+    {
+      async pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(chunk);
+          return;
+        }
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 }
+  );
+}
+
+// Peek one chunk so an empty body never reaches `DecompressionStream`
+// (which rejects on a gzip stream with no bytes, e.g. 204/304 responses).
+async function decodeStream(stream, encoding) {
+  const reader = stream.getReader();
+  const first = await reader.read();
+  const rest = new ReadableStream(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  if (first.done) {
+    return new ReadableStream({
+      start(controller) {
+        controller.close();
+      },
+    });
+  }
+  const format = encoding === "x-gzip" ? "gzip" : encoding;
+  return prepend(first.value, rest).pipeThrough(new DecompressionStream(format));
+}
+
 async function readStream(stream) {
   const reader = stream.getReader();
   const chunks = [];
@@ -130,29 +227,51 @@ class DriftClient {
   async request(remote, method, body, headers, signal) {
     if (signal && signal.aborted) throw abortError();
 
-    const pending = this.client.fetch(remote.href, {
+    const opts = {
       method,
       headers: normalizeHeaders(headers),
       body: await normalizeBody(body),
       redirect: "manual",
-    });
+    };
 
-    // The WASM fetch has no cancellation hook, so at least reject the caller
-    // as soon as the signal fires instead of waiting for the response.
-    let onAbort;
-    let payload;
-    try {
-      payload = signal
-        ? await Promise.race([
-            pending,
-            new Promise((_, reject) => {
-              onAbort = () => reject(abortError());
-              signal.addEventListener("abort", onAbort, { once: true });
-            }),
-          ])
-        : await pending;
-    } finally {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
+    const withAbort = (promise) => {
+      if (!signal) return promise;
+      let onAbort;
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(abortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([promise, aborted]).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+      });
+    };
+
+    // Streaming path: resolves at the response head and yields body bytes as
+    // the origin sends them. Falls back to the buffered path if the WASM
+    // build predates `fetch_stream`.
+    const canStream = typeof this.client.fetch_stream === "function";
+    let payload = await withAbort(
+      canStream
+        ? this.client.fetch_stream(remote.href, opts)
+        : this.client.fetch(remote.href, opts)
+    );
+
+    let stream = toReadable(payload.body);
+    const encoding = headerValue(payload.headers.get("content-encoding"))
+      .trim()
+      .toLowerCase();
+
+    if (stream && encoding) {
+      if (canDecode(encoding)) {
+        stream = await decodeStream(stream, encoding);
+      } else {
+        // We asked for gzip, but the origin (or a middlebox) sent something
+        // else. Re-fetch buffered so Rust decodes it instead of handing the
+        // page encoded bytes with the header stripped.
+        cancelBody(payload.body);
+        payload = await withAbort(this.client.fetch(remote.href, opts));
+        stream = toReadable(payload.body);
+      }
     }
 
     const respheaders = {};
@@ -167,7 +286,7 @@ class DriftClient {
     }
 
     return {
-      body: payload.body,
+      body: stream,
       headers: respheaders,
       status: payload.status,
       statusText: payload.statusText,

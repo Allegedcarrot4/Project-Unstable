@@ -21,7 +21,7 @@ use drift_core::options::TlsOptions;
 use drift_core::pool::ConnectionPool;
 use drift_core::transport::{MessagePortTransport, WebSocketWasmTransport, WispTransport};
 use drift_core::wisp::Mux;
-use drift_core::WispHandle;
+use drift_core::{StreamingResponse, WispHandle};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -183,51 +183,12 @@ impl LibCurlJs {
     }
 
     /// Perform an HTTP fetch. Returns a real `Response`.
+    ///
+    /// The whole body is buffered before this resolves; prefer
+    /// [`LibCurlJs::fetch_stream`] for anything with a body worth streaming.
     #[wasm_bindgen]
     pub async fn fetch(&self, url: String, opts: JsValue) -> Result<WebResponse, JsValue> {
-        let mux = self.state.ensure_mux().await?;
-        let mut handle = WispHandle::new();
-        handle.set_mux(mux);
-        handle.set_pool(self.state.pool.clone());
-        handle.set_tls_config(self.state.client_config()?);
-        handle
-            .set_url(&url)
-            .map_err(|e| JsValue::from_str(&format!("set_url: {e}")))?;
-
-        // Extract method, headers, body from opts if present.
-        if !opts.is_null() && !opts.is_undefined() {
-            if let Some(method) = Reflect::get(&opts, &JsValue::from_str("method"))
-                .ok()
-                .and_then(|v| v.as_string())
-            {
-                use drift_core::Method;
-                let m = match method.to_uppercase().as_str() {
-                    "GET" => Method::Get,
-                    "POST" => Method::Post,
-                    "PUT" => Method::Put,
-                    "DELETE" => Method::Delete,
-                    "PATCH" => Method::Patch,
-                    "HEAD" => Method::Head,
-                    "OPTIONS" => Method::Options,
-                    other => Method::Custom(other.to_string()),
-                };
-                handle.set_method(m);
-            }
-            if let Ok(headers) = Reflect::get(&opts, &JsValue::from_str("headers")) {
-                if !headers.is_null() && !headers.is_undefined() {
-                    apply_headers(&mut handle, &headers)?;
-                }
-            }
-            if let Ok(body) = Reflect::get(&opts, &JsValue::from_str("body")) {
-                if !body.is_null() && !body.is_undefined() {
-                    if let Some(s) = body.as_string() {
-                        handle.set_body(drift_core::Body::Bytes(s.into_bytes()));
-                    } else if let Ok(arr) = body.dyn_into::<Uint8Array>() {
-                        handle.set_body(drift_core::Body::Bytes(arr.to_vec()));
-                    }
-                }
-            }
-        }
+        let mut handle = prepare_handle(&self.state, &url, &opts).await?;
 
         let core_resp = handle
             .perform()
@@ -244,7 +205,55 @@ impl LibCurlJs {
             let _ = hdrs.set(&h.name, &h.value);
         }
         init.set_headers(&hdrs);
-        WebResponse::new_with_opt_buffer_source_and_init(Some(body_bytes.as_ref()), &init)
+        // A Response with a null-body status (204/205/304) rejects any body,
+        // even an empty one.
+        let has_body = !matches!(core_resp.status, 101 | 204 | 205 | 304);
+        if has_body {
+            WebResponse::new_with_opt_buffer_source_and_init(Some(body_bytes.as_ref()), &init)
+        } else {
+            WebResponse::new_with_opt_buffer_source_and_init(None, &init)
+        }
+    }
+
+    /// Streaming fetch: resolves as soon as the response head arrives and
+    /// hands back a pull-based body handle.
+    ///
+    /// Returns `{ status, statusText, headers, body }` where `body` is a
+    /// `DriftBody` (see `next(max)` / `cancel()`). The bytes are still
+    /// `content-encoding`-encoded; the JS adapter decodes them with
+    /// `DecompressionStream`.
+    #[wasm_bindgen(js_name = "fetch_stream")]
+    pub async fn fetch_stream(&self, url: String, opts: JsValue) -> Result<JsValue, JsValue> {
+        let mut handle = prepare_handle(&self.state, &url, &opts).await?;
+        // Only advertise an encoding the adapter can decode. If an origin
+        // ignores this the adapter falls back to the buffered `fetch`.
+        handle.remove_header("accept-encoding");
+        handle.add_header("accept-encoding", "gzip");
+
+        let resp = handle
+            .perform_stream()
+            .await
+            .map_err(|e| JsValue::from_str(&format!("fetch_stream: {e}")))?;
+
+        let obj = Object::new();
+        let status = JsValue::from_f64(f64::from(resp.status));
+        Reflect::set(&obj, &JsValue::from_str("status"), &status)?;
+        Reflect::set(
+            &obj,
+            &JsValue::from_str("statusText"),
+            &JsValue::from_str(""),
+        )?;
+
+        let hdrs = web_sys::Headers::new()?;
+        for h in &resp.headers {
+            let _ = hdrs.append(&h.name, &h.value);
+        }
+        Reflect::set(&obj, &JsValue::from_str("headers"), &hdrs)?;
+
+        let body: JsValue = DriftBodyJs::wrap(resp).into();
+        Reflect::set(&obj, &JsValue::from_str("body"), &body)?;
+
+        Ok(obj.into())
     }
 
     /// The `WebSocket` class getter.
@@ -302,6 +311,59 @@ impl Default for LibCurlJs {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Build a configured handle for one request, applying the calling JS
+/// `fetch()` options (method, headers, body).
+async fn prepare_handle(
+    state: &Rc<ConnectionState>,
+    url: &str,
+    opts: &JsValue,
+) -> Result<WispHandle, JsValue> {
+    let mux = state.ensure_mux().await?;
+    let mut handle = WispHandle::new();
+    handle.set_mux(mux);
+    handle.set_pool(state.pool.clone());
+    handle.set_tls_config(state.client_config()?);
+    handle
+        .set_url(url)
+        .map_err(|e| JsValue::from_str(&format!("set_url: {e}")))?;
+
+    if !opts.is_null() && !opts.is_undefined() {
+        if let Some(method) = Reflect::get(opts, &JsValue::from_str("method"))
+            .ok()
+            .and_then(|v| v.as_string())
+        {
+            use drift_core::Method;
+            let m = match method.to_uppercase().as_str() {
+                "GET" => Method::Get,
+                "POST" => Method::Post,
+                "PUT" => Method::Put,
+                "DELETE" => Method::Delete,
+                "PATCH" => Method::Patch,
+                "HEAD" => Method::Head,
+                "OPTIONS" => Method::Options,
+                other => Method::Custom(other.to_string()),
+            };
+            handle.set_method(m);
+        }
+        if let Ok(headers) = Reflect::get(opts, &JsValue::from_str("headers")) {
+            if !headers.is_null() && !headers.is_undefined() {
+                apply_headers(&mut handle, &headers)?;
+            }
+        }
+        if let Ok(body) = Reflect::get(opts, &JsValue::from_str("body")) {
+            if !body.is_null() && !body.is_undefined() {
+                if let Some(s) = body.as_string() {
+                    handle.set_body(drift_core::Body::Bytes(s.into_bytes()));
+                } else if let Ok(arr) = body.dyn_into::<Uint8Array>() {
+                    handle.set_body(drift_core::Body::Bytes(arr.to_vec()));
+                }
+            }
+        }
+    }
+
+    Ok(handle)
 }
 
 fn apply_headers(handle: &mut WispHandle, headers: &JsValue) -> Result<(), JsValue> {
@@ -443,5 +505,60 @@ impl WispHTTPSessionJs {
     #[wasm_bindgen]
     pub fn close(&self) {
         // No per-session state to release; the underlying mux is shared.
+    }
+}
+
+// ---- DriftBody ----
+
+/// Pull-based response body handed to the JS adapter by `fetch_stream`.
+///
+/// The adapter wraps it in a `ReadableStream`, so `pull()` only runs when the
+/// consumer asks for more bytes — that is what gives the whole pipeline
+/// natural backpressure all the way down to the Wisp stream.
+#[wasm_bindgen(js_name = "DriftBody")]
+pub struct DriftBodyJs {
+    inner: Rc<RefCell<Option<StreamingResponse>>>,
+}
+
+#[wasm_bindgen(js_class = "DriftBody")]
+impl DriftBodyJs {
+    /// Pull the next chunk, at most `max` bytes. Resolves to `undefined` at
+    /// end of body.
+    #[wasm_bindgen]
+    pub async fn next(&self, max: Option<u32>) -> Result<JsValue, JsValue> {
+        let mut body = match self.inner.borrow_mut().take() {
+            Some(body) => body,
+            None => return Ok(JsValue::UNDEFINED),
+        };
+
+        let max = max.map_or(64 * 1024, |v| v as usize).clamp(1, 1024 * 1024);
+        let chunk = match body.next_chunk(max).await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Ok(JsValue::UNDEFINED),
+            Err(error) => return Err(JsValue::from_str(&format!("drift body: {error}"))),
+        };
+
+        *self.inner.borrow_mut() = Some(body);
+        Ok(Uint8Array::from(chunk.as_slice()).into())
+    }
+
+    /// Abandon the body and close the connection.
+    #[wasm_bindgen]
+    pub fn cancel(&self) {
+        let _ = self.inner.borrow_mut().take();
+    }
+
+    /// `true` once the body has been fully read or cancelled.
+    #[wasm_bindgen(getter)]
+    pub fn done(&self) -> bool {
+        self.inner.borrow().is_none()
+    }
+}
+
+impl DriftBodyJs {
+    fn wrap(body: StreamingResponse) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(Some(body))),
+        }
     }
 }

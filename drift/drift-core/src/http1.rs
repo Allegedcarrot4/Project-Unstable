@@ -5,7 +5,7 @@
 //! no redirect following, no connection pooling here. Those live in the
 //! high-level `wisp` crate (Phase 6).
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -73,6 +73,60 @@ pub async fn send_request<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let head = send_request_stream(&mut *stream, req, max_response_bytes).await?;
+    let ResponseHead {
+        version,
+        status,
+        headers,
+        mut body,
+    } = head;
+
+    let reusable = body.reusable();
+    let mut out = Vec::new();
+    while let Some(chunk) = body.next_chunk(32 * 1024).await? {
+        out.extend_from_slice(&chunk);
+    }
+
+    let connection_keep_alive = headers
+        .get(http::header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("keep-alive"))
+        });
+
+    Ok(Http1Response {
+        version,
+        status,
+        headers,
+        body: Bytes::from(out),
+        connection_keep_alive,
+        reusable,
+    })
+}
+
+/// A parsed response head plus a pull-based body reader.
+pub struct ResponseHead<S> {
+    pub version: Version,
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: BodyReader<S>,
+}
+
+/// Send an HTTP/1.1 request and return as soon as the response head has been
+/// parsed, leaving the body to be pulled chunk by chunk.
+///
+/// # Errors
+///
+/// See `Http1Error` variants.
+pub async fn send_request_stream<S>(
+    mut stream: S,
+    req: &Http1Request,
+    max_response_bytes: Option<u64>,
+) -> Result<ResponseHead<S>, Http1Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     // ---- Write the request ----
     let wire = encode_request(req);
     stream.write_all(&wire).await?;
@@ -80,17 +134,9 @@ where
 
     // ---- Read status + headers ----
     let mut buf: Vec<u8> = Vec::with_capacity(32768);
-    let header_end = read_until_headers_end(stream, &mut buf).await?;
+    let header_end = read_until_headers_end(&mut stream, &mut buf).await?;
 
     let (version, status, headers) = parse_response_head(&buf[..header_end])?;
-
-    // ---- Read the body ----
-    let no_body = req.method == Method::HEAD || status_has_no_body(status);
-    let body = if no_body {
-        Bytes::new()
-    } else {
-        read_body(stream, &headers, &buf[header_end..], max_response_bytes).await?
-    };
 
     let connection_tokens = headers
         .get(http::header::CONNECTION)
@@ -103,15 +149,27 @@ where
         .split(',')
         .any(|v| v.trim().eq_ignore_ascii_case("keep-alive"));
 
-    // Without a framing header the body is close-delimited, so the stream
-    // cannot be reused even when the origin did not send `Connection: close`.
-    let framed = no_body
-        || headers.contains_key(http::header::CONTENT_LENGTH)
-        || headers
-            .get(http::header::TRANSFER_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let no_body = req.method == Method::HEAD || status_has_no_body(status);
+    let chunked = headers
+        .get(http::header::TRANSFER_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let content_length = headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
 
+    let mode = if no_body {
+        BodyMode::None
+    } else if chunked {
+        BodyMode::Chunked
+    } else if let Some(len) = content_length {
+        BodyMode::Length(len)
+    } else {
+        BodyMode::Eof
+    };
+
+    let framed = no_body || chunked || content_length.is_some();
     let reusable = if connection_close {
         false
     } else if version == Version::HTTP_11 {
@@ -121,14 +179,232 @@ where
         connection_keep_alive && framed
     };
 
-    Ok(Http1Response {
+    let prefix = BytesMut::from(&buf[header_end..]);
+    let body = BodyReader::new(stream, mode, prefix, max_response_bytes, reusable);
+
+    Ok(ResponseHead {
         version,
         status,
         headers,
         body,
-        connection_keep_alive,
-        reusable,
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyMode {
+    None,
+    Length(u64),
+    Chunked,
+    Eof,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChunkState {
+    Size,
+    Data(usize),
+    DataDone,
+    Trailers,
+}
+
+/// Pull-based response body reader. Yields at most one `read` worth of bytes
+/// per call (capped at 32 KiB) so the caller can stream it onward without
+/// buffering the whole response.
+pub struct BodyReader<S> {
+    stream: S,
+    mode: BodyMode,
+    chunk: ChunkState,
+    buf: BytesMut,
+    max_bytes: Option<u64>,
+    total: u64,
+    done: bool,
+    reusable: bool,
+}
+
+impl<S: AsyncRead + Unpin> BodyReader<S> {
+    fn new(
+        stream: S,
+        mode: BodyMode,
+        prefix: BytesMut,
+        max_bytes: Option<u64>,
+        reusable: bool,
+    ) -> Self {
+        Self {
+            stream,
+            mode,
+            chunk: ChunkState::Size,
+            buf: prefix,
+            max_bytes,
+            total: 0,
+            done: false,
+            reusable,
+        }
+    }
+
+    /// Whether the underlying stream can be reused once the body is fully
+    /// drained.
+    #[must_use]
+    pub fn reusable(&self) -> bool {
+        self.reusable
+    }
+
+    /// Consume the reader and return the underlying stream.
+    #[must_use]
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
+
+    async fn fill(&mut self, want: usize) -> Result<usize, Http1Error> {
+        let want = want.clamp(1, 32 * 1024);
+        let mut tmp = [0u8; 32 * 1024];
+        let n = self.stream.read(&mut tmp[..want]).await?;
+        if n > 0 {
+            self.buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok(n)
+    }
+
+    fn take_from_buf(&mut self, want: usize) -> Bytes {
+        let n = want.min(self.buf.len());
+        self.buf.split_to(n).freeze()
+    }
+
+    fn count(&mut self, n: usize) -> Result<(), Http1Error> {
+        self.total += n as u64;
+        if let Some(max) = self.max_bytes {
+            if self.total > max {
+                return Err(Http1Error::ResponseTooLarge);
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the next body bytes, or `None` at end of body.
+    ///
+    /// # Errors
+    ///
+    /// Decoding errors, truncated bodies, or an oversized response.
+    #[allow(clippy::too_many_lines)]
+    pub async fn next_chunk(&mut self, max: usize) -> Result<Option<Bytes>, Http1Error> {
+        if self.done {
+            return Ok(None);
+        }
+        let max = max.clamp(1, 32 * 1024);
+
+        loop {
+            match self.mode {
+                BodyMode::None => {
+                    self.done = true;
+                    return Ok(None);
+                }
+                BodyMode::Eof => {
+                    if self.buf.is_empty() && self.fill(max).await? == 0 {
+                        self.done = true;
+                        self.reusable = false;
+                        return Ok(None);
+                    }
+                    let out = self.take_from_buf(max);
+                    self.count(out.len())?;
+                    return Ok(Some(out));
+                }
+                BodyMode::Length(remaining) => {
+                    if remaining == 0 {
+                        self.done = true;
+                        return Ok(None);
+                    }
+                    #[allow(clippy::cast_possible_truncation)]
+                    let want = max.min(remaining as usize);
+                    if self.buf.is_empty() && self.fill(want).await? == 0 {
+                        return Err(Http1Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "connection closed before content-length was satisfied",
+                        )));
+                    }
+                    let out = self.take_from_buf(want);
+                    self.count(out.len())?;
+                    let left = remaining.saturating_sub(out.len() as u64);
+                    if left == 0 {
+                        self.done = true;
+                    }
+                    self.mode = BodyMode::Length(left);
+                    return Ok(Some(out));
+                }
+                BodyMode::Chunked => match self.next_chunked(max).await? {
+                    Some(out) => return Ok(Some(out)),
+                    None => return Ok(None),
+                },
+            }
+        }
+    }
+
+    async fn next_chunked(&mut self, max: usize) -> Result<Option<Bytes>, Http1Error> {
+        loop {
+            match self.chunk {
+                ChunkState::DataDone => {
+                    if self.buf.len() < 2 && self.fill(2).await? == 0 {
+                        return Err(Http1Error::Chunked("EOF before chunk CRLF".into()));
+                    }
+                    if self.buf.len() < 2 || &self.buf[..2] != b"\r\n" {
+                        return Err(Http1Error::Chunked("missing chunk CRLF".into()));
+                    }
+                    let _ = self.buf.split_to(2);
+                    self.chunk = ChunkState::Size;
+                }
+                ChunkState::Size => {
+                    loop {
+                        if let Some(pos) = find_crlf(&self.buf) {
+                            let size_str = std::str::from_utf8(&self.buf[..pos])
+                                .map_err(|_| Http1Error::Chunked("non-utf8 size line".into()))?;
+                            let size = usize::from_str_radix(
+                                size_str.split(';').next().unwrap_or("").trim(),
+                                16,
+                            )
+                            .map_err(|_| {
+                                Http1Error::Chunked(format!("bad size hex: {size_str}"))
+                            })?;
+                            let _ = self.buf.split_to(pos + 2);
+                            self.chunk = if size == 0 {
+                                ChunkState::Trailers
+                            } else {
+                                ChunkState::Data(size)
+                            };
+                            break;
+                        }
+                        if self.fill(32 * 1024).await? == 0 {
+                            return Err(Http1Error::Chunked("EOF before size line".into()));
+                        }
+                    }
+                }
+                ChunkState::Data(remaining) => {
+                    let want = max.min(remaining);
+                    if self.buf.is_empty() && self.fill(want).await? == 0 {
+                        return Err(Http1Error::Chunked("EOF in chunk body".into()));
+                    }
+                    let out = self.take_from_buf(want);
+                    self.count(out.len())?;
+                    let left = remaining - out.len();
+                    self.chunk = if left == 0 {
+                        ChunkState::DataDone
+                    } else {
+                        ChunkState::Data(left)
+                    };
+                    return Ok(Some(out));
+                }
+                ChunkState::Trailers => {
+                    if let Some(pos) = find_crlf(&self.buf) {
+                        let empty = pos == 0;
+                        let _ = self.buf.split_to(pos + 2);
+                        if empty {
+                            self.done = true;
+                            return Ok(None);
+                        }
+                    } else if self.fill(4096).await? == 0 {
+                        self.done = true;
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn status_has_no_body(status: StatusCode) -> bool {
