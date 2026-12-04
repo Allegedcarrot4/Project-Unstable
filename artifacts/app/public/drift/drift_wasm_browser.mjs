@@ -194,6 +194,25 @@ export class LibCurl {
         const ret = wasm.libcurl_version(this.__wbg_ptr);
         return ret;
     }
+    /**
+     * Open the Wisp connection and complete its handshake now, instead of on
+     * the first proxied request.
+     *
+     * The transport is selected (and any wisp URL fallback happens) before
+     * the user navigates, so the first page load skips the WebSocket +
+     * handshake round trip. Also makes a dead wisp endpoint fail transport
+     * selection instead of the first request.
+     *
+     * # Errors
+     *
+     * Returns the underlying connect/handshake error if the endpoint is
+     * unreachable.
+     * @returns {Promise<void>}
+     */
+    warm_mux() {
+        const ret = wasm.libcurl_warm_mux(this.__wbg_ptr);
+        return ret;
+    }
 }
 if (Symbol.dispose) LibCurl.prototype[Symbol.dispose] = LibCurl.prototype.free;
 
@@ -931,7 +950,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1149, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1154, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue__core_6a51abefd5362b2___result__Result_____wasm_bindgen_3ba650b14aa59c48___JsError___true_);
             return ret;
         },
@@ -951,7 +970,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 307, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 312, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___web_sys_561802c179f6cbfd___features__gen_MessageEvent__MessageEvent______true_);
             return ret;
         },
