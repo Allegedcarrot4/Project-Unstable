@@ -836,6 +836,178 @@ function emitStatus(patch: Partial<ProxyState>) {
   statusListeners.forEach(l => l(currentStatus));
 }
 
+// ─── Transport selection ─────────────────────────────────────────────────────
+// Bare-mux owns the plumbing; this decides which client it should load.
+// Fastest first: Drift (Rust/WASM) → Wisp (libcurl) → Wisp relay → Epoxy →
+// Bare (plain HTTP). Only "auto" may move down that list; an explicit pick is
+// applied on its own so the proxy never runs over a transport Settings did not
+// ask for.
+
+type TransportStep = "drift" | "wisp" | "relay" | "epoxy" | "bare";
+
+function transportPlan(mode: TransportMode): TransportStep[] {
+  switch (mode) {
+    case "drift":
+      return ["drift"];
+    case "wisp":
+      return ["wisp"];
+    case "epoxy":
+      return ["epoxy"];
+    case "bare":
+      return ["bare"];
+    default:
+      return ["drift", "wisp", "relay", "epoxy", "bare"];
+  }
+}
+
+/** The label Scramjet understands for a transport, if it has one. */
+function scramjetTransportName(mode: TransportMode): TransportMode | null {
+  return mode === "drift" || mode === "wisp" || mode === "epoxy" || mode === "bare" ? mode : null;
+}
+
+/**
+ * Push the codec/transport Settings holds into Scramjet.
+ *
+ * The controller writes its config into IndexedDB once, at construction, and
+ * its service worker reads that stored copy (modifyConfig re-writes it and
+ * posts the new config to the worker). Without this a codec or transport
+ * change did nothing until the page was reloaded.
+ */
+async function syncScramjetConfig(patch: { encoding?: CodecType; transport?: TransportMode }): Promise<void> {
+  const controller = scrController;
+  if (!controller || typeof controller.modifyConfig !== "function") return;
+  const next: Record<string, unknown> = {};
+  if (patch.encoding) {
+    next.codec = makeCodec(patch.encoding);
+    next.encoding = patch.encoding;
+  }
+  const transport = patch.transport ? scramjetTransportName(patch.transport) : null;
+  if (transport) next.transport = transport;
+  if (Object.keys(next).length === 0) return;
+  try {
+    await controller.modifyConfig(next);
+  } catch (err) {
+    console.warn("Scramjet config update failed:", err);
+  }
+}
+
+async function ensureBareConnection(): Promise<any> {
+  if (!bareConn) {
+    const { BareMuxConnection } = await import("bare-mux-fork");
+    bareConn = new BareMuxConnection("/baremux/worker.js");
+  }
+  return bareConn;
+}
+
+/**
+ * Check both halves of the Bare transport before bare-mux imports them.
+ *
+ * A static host, or a server route shadowed by the asset rules, answers
+ * /api/baremod/index.mjs with its SPA HTML instead of JavaScript. bare-mux
+ * then rejects with "Failed to fetch dynamically imported module", which says
+ * nothing about the cause, so verify the module and the Bare server here and
+ * report exactly which one is missing.
+ */
+async function assertBareAvailable(bareNum: number): Promise<void> {
+  const moduleUrl = location.origin + "/api/baremod/index.mjs";
+  const serverUrl = location.origin + barePathForNum(bareNum);
+  const describe = (res: Response | null) =>
+    res ? `${res.status} ${res.headers.get("content-type") || "no content type"}` : "a network error";
+
+  let res: Response | null = null;
+  try { res = await fetch(moduleUrl, { cache: "no-store" }); } catch { res = null; }
+  if (!res || !res.ok || !/javascript|ecmascript/i.test(res.headers.get("content-type") || "")) {
+    throw new Error(`the Bare client module is not served at ${new URL(moduleUrl).pathname} (got ${describe(res)})`);
+  }
+
+  try { res = await fetch(serverUrl, { cache: "no-store" }); } catch { res = null; }
+  if (!res || !res.ok || !/json/i.test(res.headers.get("content-type") || "")) {
+    throw new Error(`the Bare server is not reachable at ${new URL(serverUrl).pathname} (got ${describe(res)})`);
+  }
+}
+
+interface TransportContext {
+  bareNum: number;
+  isFrontendOnly: boolean;
+  wispUrls: string[];
+  relayUrl: string;
+  useEncryption: boolean;
+}
+
+async function applyTransportStep(step: TransportStep, ctx: TransportContext): Promise<ProxyState["transport"]> {
+  const conn = await ensureBareConnection();
+
+  const applyEncryption = () => {
+    if (ctx.useEncryption && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "ENIGMA", data: { enabled: true, key: ENIGMA_KEY } });
+    }
+  };
+
+  // libcurl/epoxy accept one wisp URL per call, so walk the relay list.
+  const useWisp = async (loader: string) => {
+    let lastErr: unknown = null;
+    for (const url of ctx.wispUrls) {
+      try {
+        await conn.setTransport(loader, [{ wisp: url }]);
+        return;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr ?? new Error("no Wisp endpoint accepted the connection");
+  };
+
+  if (step === "drift") {
+    await useWisp("/drift/index.mjs");
+    applyEncryption();
+    return "drift";
+  }
+  if (step === "wisp") {
+    await useWisp("/libcurl/index.mjs");
+    applyEncryption();
+    return "libcurl";
+  }
+  if (step === "relay") {
+    await conn.setTransport("/libcurl/index.mjs", [{ wisp: ctx.relayUrl }]);
+    applyEncryption();
+    return "libcurl";
+  }
+  if (step === "epoxy") {
+    await useWisp("/epoxy/index.mjs");
+    applyEncryption();
+    return "epoxy";
+  }
+  if (ctx.isFrontendOnly) {
+    throw new Error("Bare needs the bundled backend and this build is frontend-only");
+  }
+  await assertBareAvailable(ctx.bareNum);
+  await conn.setTransport(
+    location.origin + "/api/baremod/index.mjs",
+    [location.origin + barePathForNum(ctx.bareNum)],
+  );
+  applyEncryption();
+  return "bare";
+}
+
+/**
+ * Apply the transport Settings asks for.
+ *
+ * "auto" walks the list fastest-first and keeps the first transport that
+ * works. An explicit mode is tried alone, so the reported transport always
+ * matches the setting.
+ */
+async function selectTransport(mode: TransportMode, ctx: TransportContext): Promise<ProxyState["transport"]> {
+  const failures: string[] = [];
+  for (const step of transportPlan(mode)) {
+    try {
+      return await applyTransportStep(step, ctx);
+    } catch (err) {
+      failures.push(`${step}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new Error(`No transport available — ${failures.join("; ")}`);
+}
+
 async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wispServer = "", codecType: CodecType = "xor", wispRelayUrl = "", useEncryption = false, settings?: Settings): Promise<void> {
   const mode = transportMode;
   const originalMode = transportMode as TransportMode;
@@ -980,6 +1152,10 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       }
       void reg.update().catch(() => { /* offline or blocked — keep the current worker */ });
     } catch { /* scope might already be claimed */ }
+    // Scramjet keeps its own copy of the codec/transport config (IndexedDB +
+    // its service worker). Push what Settings holds so a change applies now
+    // instead of after the next reload.
+    await syncScramjetConfig({ encoding: codecType, transport: mode });
     emitStatus({ scramjet: "ready" });
   } catch (err) {
     emitStatus({ scramjet: "error" });
@@ -995,145 +1171,38 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     return;
   }
 
-  // Initialize Wisp transport (replaces drift with Nova-based transport)
+  // ─── Transport ─────────────────────────────────────────────────────────────
+  // The setting is authoritative: only "auto" may pick a different transport.
   try {
-    const { BareMuxConnection } = await import("bare-mux-fork");
-    if (!bareConn) bareConn = new BareMuxConnection("/baremux/worker.js");
-
-    const origin = location.origin;
-    const wispUrls = resolveWispUrls(wispServer, deployment);
-    const relayUrl = wispRelayUrl || `${location.protocol === "http:" ? "ws:" : "wss:"}//${location.hostname}/api/wisp/`;
-
-    let transportSet = false;
-
-    const applyEncryption = () => {
-      if (useEncryption && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: "ENIGMA", data: { enabled: true, key: ENIGMA_KEY } });
-      }
-    };
-
-    const trySetTransport = async (url: string, args: any[], label: string) => {
-      await bareConn.setTransport(url, args);
-      applyEncryption();
-      transportSet = true;
-      emitStatus({ phase: "ready", transport: label as any, bare: bareNum });
-    };
-
-    // libcurl/epoxy accept a wisp URL per call, so loop the relay list.
-    const tryWithWispList = async (loader: string, label: string) => {
-      let lastErr: unknown = null;
-      for (const url of wispUrls) {
-        try {
-          await bareConn.setTransport(loader, [{ wisp: url }]);
-          applyEncryption();
-          transportSet = true;
-          emitStatus({ phase: "ready", transport: label as any, bare: bareNum });
-          return;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      throw lastErr ?? new Error("All Wisp endpoints failed");
-    };
-
-    const tryDrift = async () => tryWithWispList("/drift/index.mjs", "drift");
-    const tryWisp = async () => tryWithWispList("/libcurl/index.mjs", "libcurl");
-    const tryRelay = async () => trySetTransport("/libcurl/index.mjs", [{ wisp: relayUrl }], "libcurl");
-    const tryEpoxy = async () => tryWithWispList("/epoxy/index.mjs", "epoxy");
-    const tryBare = async () => trySetTransport(origin + "/api/baremod/index.mjs", [origin + barePathForNum(bareNum)], "bare");
-
-    const runMode = mode as TransportMode;
-    if (runMode === "bare") {
-      // Frontend-only builds have no bundled bare server, so fall back to Wisp.
-      if (isFrontendOnly) { try { await tryDrift(); } catch { /* fall through */ } }
-      else try { await tryBare(); } catch { /* fall through */ }
-    } else if (runMode === "epoxy") {
-      try { await tryEpoxy(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else if (runMode === "wisp") {
-      try { await tryWisp(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else if (runMode === "drift") {
-      try { await tryDrift(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else {
-      // auto: drift → wisp → relay → epoxy → bare
-      try { await tryDrift(); } catch {
-        if (!transportSet) try { await tryWisp(); } catch {}
-        if (!transportSet && !isFrontendOnly) try { await tryRelay(); } catch {}
-        if (!transportSet) try { await tryEpoxy(); } catch {}
-        if (!transportSet && !isFrontendOnly) try { await tryBare(); } catch {}
-      }
-    }
-
-    if (!transportSet) {
-      emitStatus({ phase: "error", message: "No transport available" });
-    }
+    const transport = await selectTransport(mode, {
+      bareNum,
+      isFrontendOnly,
+      wispUrls: resolveWispUrls(wispServer, deployment),
+      relayUrl: wispRelayUrl || `${location.protocol === "http:" ? "ws:" : "wss:"}//${location.hostname}/api/wisp/`,
+      useEncryption,
+    });
+    emitStatus({ phase: "ready", transport, bare: bareNum });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     emitStatus({ phase: "error", message: msg });
   }
 }
 
-async function switchBare(n: number, transportMode: TransportMode = "auto", wispServer = "", wispRelayUrl = "", useEncryption = false, settings?: Settings): Promise<void> {
+async function switchBare(n: number, transportMode: TransportMode = "auto", wispServer = "", wispRelayUrl = "", useEncryption = false, _settings?: Settings): Promise<void> {
   emitStatus({ switching: true, bare: n });
   try {
-    const { BareMuxConnection } = await import("bare-mux-fork");
-    if (!bareConn) bareConn = new BareMuxConnection("/baremux/worker.js");
     const deployment = await detectDeployment();
-    const isFrontendOnly = deployment === "frontend";
-    const wispUrls = resolveWispUrls(wispServer, deployment);
-    const relayUrl = wispRelayUrl || `${location.protocol === "http:" ? "ws:" : "wss:"}//${location.hostname}/api/wisp/`;
-    const mode = transportMode || "auto";
-
-    const applyEncryption = () => {
-      if (useEncryption && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "ENIGMA", data: { enabled: true, key: ENIGMA_KEY } });
-    };
-
-    const tryWithWispList = async (loader: string, label: "drift" | "libcurl" | "epoxy") => {
-      let lastErr: unknown = null;
-      for (const url of wispUrls) {
-        try {
-          await bareConn.setTransport(loader, [{ wisp: url }]);
-          applyEncryption();
-          emitStatus({ switching: false, transport: label, bare: n });
-          return;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      throw lastErr ?? new Error("All Wisp endpoints failed");
-    };
-
-    const tryBare = async () => {
-      await bareConn.setTransport(location.origin + "/api/baremod/index.mjs", [location.origin + barePathForNum(n)]);
-      applyEncryption();
-      emitStatus({ switching: false, transport: "bare", bare: n });
-    };
-    const tryDrift = async () => tryWithWispList("/drift/index.mjs", "drift");
-    const tryWisp = async () => tryWithWispList("/libcurl/index.mjs", "libcurl");
-    const tryRelay = async () => {
-      await bareConn.setTransport("/libcurl/index.mjs", [{ wisp: relayUrl }]);
-      emitStatus({ switching: false, transport: "libcurl", bare: n });
-    };
-    const tryEpoxy = async () => tryWithWispList("/epoxy/index.mjs", "epoxy");
-    const runMode = mode as TransportMode;
-    if (runMode === "bare") {
-      if (!isFrontendOnly) await tryBare();
-      else await tryDrift();
-    } else if (runMode === "epoxy") {
-      try { await tryEpoxy(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else if (runMode === "wisp") {
-      try { await tryWisp(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else if (runMode === "drift") {
-      try { await tryDrift(); } catch { if (!isFrontendOnly) await tryBare(); }
-    } else {
-      // auto: drift → wisp → relay → epoxy → bare
-      try { await tryDrift(); } catch {
-        try { await tryWisp(); } catch {}
-        if (!isFrontendOnly) try { await tryRelay(); } catch {}
-        try { await tryEpoxy(); } catch {}
-        if (!isFrontendOnly) await tryBare();
-      }
-    }
+    const transport = await selectTransport(transportMode || "auto", {
+      bareNum: n,
+      isFrontendOnly: deployment === "frontend",
+      wispUrls: resolveWispUrls(wispServer, deployment),
+      relayUrl: wispRelayUrl || `${location.protocol === "http:" ? "ws:" : "wss:"}//${location.hostname}/api/wisp/`,
+      useEncryption,
+    });
     localStorage.setItem(BARE_KEY, String(n));
+    // phase is reset explicitly: a stale "error" from an earlier attempt used
+    // to keep the error screen up even after the transport now worked.
+    emitStatus({ switching: false, phase: "ready", transport, bare: n });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     emitStatus({ switching: false, phase: "error", message });
@@ -4901,7 +4970,8 @@ function BrowserApp({
     return () => { if (loadTimerRef.current) clearTimeout(loadTimerRef.current); };
   }, [activeTab?.loading, activeTabId]);
   const proxyStatus = useProxyStatus();
-  const { setError } = useErrorHandler();
+  const { setError, clearError } = useErrorHandler();
+  const proxySetupErrorRef = useRef(false);
 
   // Accepted + proxy ready: put the saved pages back into their tabs. Declared
   // here because it depends on the proxy engine's live phase.
@@ -5183,7 +5253,9 @@ function BrowserApp({
   useEffect(() => {
     function onRetryTransport() {
       const n = parseInt(localStorage.getItem(BARE_KEY) || "1", 10) || 1;
-      void switchBare(n, "auto", settings.wispServer, settings.wispRelayUrl, settings.transportEncryption, settings);
+      // Retry with the transport the user picked; forcing "auto" here made the
+      // button ignore the setting it was meant to retry.
+      void switchBare(n, settings.transportMode, settings.wispServer, settings.wispRelayUrl, settings.transportEncryption, settings);
     }
     window.addEventListener("unstable-retry-transport", onRetryTransport);
     return () => window.removeEventListener("unstable-retry-transport", onRetryTransport);
@@ -5333,6 +5405,7 @@ function BrowserApp({
       // (no backend). The gateway answers proxy use with its own Forbidden
       // screen instead of this error screen.
       if ((window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath) return;
+      proxySetupErrorRef.current = true;
       void setError(new Error(proxyStatus.message || "Proxy connection failed"), {
         url: "/proxy",
         transport: settings.transportMode,
@@ -5340,8 +5413,13 @@ function BrowserApp({
         transportEncryption: settings.transportEncryption,
         engine: settings.proxyEngine === "uv" ? "ultraviolet" : settings.proxyEngine === "scramjet" ? "scramjet" : undefined,
       });
+    } else if (proxyStatus.phase === "ready" && proxySetupErrorRef.current) {
+      // The transport works again: drop the screen this effect put up, or a
+      // failed setting would keep showing even after a good one replaced it.
+      proxySetupErrorRef.current = false;
+      clearError();
     }
-  }, [proxyStatus.phase, proxyStatus.message, settings.transportMode, settings.codec, settings.transportEncryption, setError]);
+  }, [proxyStatus.phase, proxyStatus.message, settings.transportMode, settings.codec, settings.transportEncryption, setError, clearError]);
 
   // Font obfuscation toggle
   useEffect(() => {
@@ -5414,6 +5492,10 @@ function BrowserApp({
     };
     msg("ADBLOCK", { enabled: settings.adblockEnabled });
     msg("CODEC", { type: settings.codec });
+    // The page's own copy of the UV config is what encodeProxyUrl() uses for
+    // /service/ URLs, and it tracks the codec separately from the worker. Set
+    // it here too, otherwise the URL codec setting only reached the worker.
+    (window as unknown as { __uv$setCodec?: (type: string) => void }).__uv$setCodec?.(settings.codec);
   }, [settings.adblockEnabled, settings.codec]);
 
   // Poll adblock count from service worker
