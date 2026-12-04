@@ -177,8 +177,8 @@ pub struct WispHandle {
 
 impl std::fmt::Debug for WispHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WispHandle")
-            .field("url", &self.url)
+        let mut s = f.debug_struct("WispHandle");
+        s.field("url", &self.url)
             .field("method", &self.method)
             .field("headers", &self.headers)
             .field("body", &self.body)
@@ -190,15 +190,15 @@ impl std::fmt::Debug for WispHandle {
             .field("dns", &self.dns)
             .field("general", &self.general)
             .field("mux", &self.mux.as_ref().map(|_| "<Mux>"))
-            .field("pool", &self.pool.as_ref().map(|_| "<Pool>"))
-            #[cfg(feature = "http2")]
-            .field("h2_pool", &self.h2_pool.as_ref().map(|_| "<Http2Pool>"))
-            .field(
-                "tls_config",
-                &self.tls_config.as_ref().map(|_| "<ClientConfig>"),
-            )
-            .field("proxy_chain", &self.proxy_chain)
-            .finish()
+            .field("pool", &self.pool.as_ref().map(|_| "<Pool>"));
+        #[cfg(feature = "http2")]
+        s.field("h2_pool", &self.h2_pool.as_ref().map(|_| "<Http2Pool>"));
+        s.field(
+            "tls_config",
+            &self.tls_config.as_ref().map(|_| "<ClientConfig>"),
+        )
+        .field("proxy_chain", &self.proxy_chain)
+        .finish()
     }
 }
 

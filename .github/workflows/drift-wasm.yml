@@ -48,7 +48,8 @@ jobs:
       - name: Check
         run: |
           set -x
-          cargo check --target wasm32-unknown-unknown -p drift-wasm 2>&1 | tee check.log
+          cargo check --manifest-path drift/Cargo.toml \
+            --target wasm32-unknown-unknown -p drift-wasm 2>&1 | tee check.log
 
       - name: Build
         run: |
