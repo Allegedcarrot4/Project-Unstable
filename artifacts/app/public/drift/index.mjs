@@ -61,24 +61,49 @@ function canDecode(encoding) {
   return DECODABLE_ENCODINGS.has(encoding) && typeof DecompressionStream !== "undefined";
 }
 
-function toReadable(body) {
+function toReadable(body, signal) {
   if (body == null) return null;
   if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) return body;
   if (typeof body.next === "function") {
     // wasm `DriftBody`: pull exactly one chunk per ReadableStream pull, so the
     // page's read pace becomes the origin's read pace (end-to-end backpressure).
+    let settled = false;
     return new ReadableStream(
       {
+        start(controller) {
+          if (!signal) return;
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            // Error the reader (so the page sees AbortError, not a short
+            // body) and drop the wasm handle, which closes the origin
+            // connection instead of reading it to completion.
+            try {
+              controller.error(abortError());
+            } catch {
+              /* already closed */
+            }
+            cancelBody(body);
+          };
+          if (signal.aborted) onAbort();
+          else signal.addEventListener("abort", onAbort, { once: true });
+        },
         async pull(controller) {
+          if (settled) return;
           try {
             const chunk = await body.next(65536);
             if (chunk) controller.enqueue(chunk);
-            else controller.close();
+            else {
+              settled = true;
+              controller.close();
+            }
           } catch (err) {
+            settled = true;
             controller.error(err);
           }
         },
         cancel() {
+          settled = true;
           if (typeof body.cancel === "function") body.cancel();
         },
       },
@@ -195,6 +220,28 @@ function abortError() {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
+// A Wisp endpoint can accept the WebSocket and then never answer the
+// handshake (or the request can be queued behind a cold relay). Bound the wait
+// so transport selection falls through instead of hanging the app.
+const WARM_MUX_TIMEOUT_MS = 8000;
+
+async function warmMux(client) {
+  let timer;
+  try {
+    await Promise.race([
+      client.warm_mux(),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Wisp handshake timed out after ${WARM_MUX_TIMEOUT_MS} ms`)),
+          WARM_MUX_TIMEOUT_MS
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class DriftClient {
   ready = false;
   wisp;
@@ -221,6 +268,15 @@ class DriftClient {
     // instance from a thread-local latch. Touching the getter populates it
     // before anything tries `new LibCurlWebSocket(...)`.
     void this.client.WebSocket;
+
+    // Finish the Wisp handshake before the transport is handed to bare-mux.
+    // Two reasons: the first proxied request no longer pays for the WebSocket
+    // connect + Wisp INFO/CONTINUE exchange, and a dead endpoint fails here —
+    // where `useWisp` can move on to the next URL — instead of on the first
+    // navigation. The latch above also needs a mux for `LibCurlWebSocket`.
+    if (typeof this.client.warm_mux === "function") {
+      await warmMux(this.client);
+    }
     this.ready = true;
   }
 
@@ -254,13 +310,22 @@ class DriftClient {
     // the origin sends them. Falls back to the buffered path if the WASM
     // build predates `fetch_stream`.
     const canStream = typeof this.client.fetch_stream === "function";
-    let payload = await withAbort(
-      canStream
-        ? this.client.fetch_stream(remote.href, opts)
-        : this.client.fetch(remote.href, opts)
-    );
+    const pending = canStream
+      ? this.client.fetch_stream(remote.href, opts)
+      : this.client.fetch(remote.href, opts);
+    let payload;
+    try {
+      payload = await withAbort(pending);
+    } catch (err) {
+      // Aborting only stops waiting for the response head; the wasm request
+      // itself keeps running. Cancel whatever body it eventually produces so
+      // the origin connection is closed (or pooled) instead of being read to
+      // completion in the background.
+      pending.then((late) => cancelBody(late && late.body)).catch(() => {});
+      throw err;
+    }
 
-    let stream = toReadable(payload.body);
+    let stream = toReadable(payload.body, signal);
     const encoding = headerValue(payload.headers.get("content-encoding"))
       .trim()
       .toLowerCase();

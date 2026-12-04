@@ -189,6 +189,23 @@ impl LibCurlJs {
         Ok(())
     }
 
+    /// Open the Wisp connection and complete its handshake now, instead of on
+    /// the first proxied request.
+    ///
+    /// The transport is selected (and any wisp URL fallback happens) before
+    /// the user navigates, so the first page load skips the WebSocket +
+    /// handshake round trip. Also makes a dead wisp endpoint fail transport
+    /// selection instead of the first request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying connect/handshake error if the endpoint is
+    /// unreachable.
+    #[wasm_bindgen(js_name = "warm_mux")]
+    pub async fn warm_mux(&self) -> Result<(), JsValue> {
+        self.state.ensure_mux().await.map(|_| ())
+    }
+
     /// Perform an HTTP fetch. Returns a real `Response`.
     ///
     /// The whole body is buffered before this resolves; prefer

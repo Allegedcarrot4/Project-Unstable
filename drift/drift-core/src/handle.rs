@@ -987,6 +987,13 @@ fn build_request(handle: &WispHandle, parsed: &ParsedUrl) -> Result<crate::http1
     for h in &handle.headers {
         let name = http::header::HeaderName::from_bytes(h.name.as_bytes())
             .map_err(|e| Error::Config(format!("bad header name {:?}: {e}", h.name)))?;
+        // `Host` comes from the target URL below; connection tokens and the
+        // framing headers are (re)computed for this hop. Forwarding the
+        // caller's copies would duplicate `Host` or describe a body the origin
+        // never receives.
+        if is_connection_specific(&name) || name == http::header::CONTENT_LENGTH {
+            continue;
+        }
         let value = http::HeaderValue::from_str(&h.value)
             .map_err(|e| Error::Config(format!("bad header value: {e}")))?;
         headers.append(name, value);
@@ -1019,6 +1026,19 @@ fn build_request(handle: &WispHandle, parsed: &ParsedUrl) -> Result<crate::http1
         Body::Text(s) => bytes::Bytes::copy_from_slice(s.as_bytes()),
     };
 
+    // A body-less POST/PUT/PATCH still needs framing: some origins treat a
+    // request without `Content-Length` as "read until close". `encode_request`
+    // adds the header for non-empty bodies, this covers the empty case.
+    if body.is_empty()
+        && !headers.contains_key(http::header::CONTENT_LENGTH)
+        && matches!(
+            method,
+            http::Method::POST | http::Method::PUT | http::Method::PATCH
+        )
+    {
+        headers.insert(http::header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
+    }
+
     Ok(crate::http1::Http1Request {
         method,
         path: parsed.path.clone(),
@@ -1045,7 +1065,7 @@ fn build_h2_request(
     for h in &handle.headers {
         let name = http::header::HeaderName::from_bytes(h.name.as_bytes())
             .map_err(|e| Error::Config(format!("bad header name {:?}: {e}", h.name)))?;
-        if is_connection_specific(&name) {
+        if is_connection_specific(&name) || name == http::header::CONTENT_LENGTH {
             continue;
         }
         let value = http::HeaderValue::from_str(&h.value)
@@ -1094,6 +1114,17 @@ fn build_h2_request(
         Body::Text(s) => bytes::Bytes::copy_from_slice(s.as_bytes()),
     };
 
+    // h2 does not synthesize a content-length. Origins (and request
+    // validators) that look for it need the exact length, and a request with
+    // a body but no framing header is otherwise ambiguous.
+    if !body.is_empty() && !headers.contains_key(http::header::CONTENT_LENGTH) {
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_str(&body.len().to_string())
+                .map_err(|e| Error::Config(format!("bad content-length: {e}")))?,
+        );
+    }
+
     let mut builder = http::Request::builder()
         .method(method)
         .uri(uri)
@@ -1107,8 +1138,8 @@ fn build_h2_request(
 }
 
 /// Headers HTTP/2 forbids (RFC 9113 §8.2.2) plus `host`, which `:authority`
-/// replaces.
-#[cfg(feature = "http2")]
+/// replaces. Also the headers HTTP/1.1 framing owns for this hop.
+#[cfg_attr(not(feature = "http2"), allow(dead_code))]
 fn is_connection_specific(name: &http::header::HeaderName) -> bool {
     matches!(
         name.as_str(),
