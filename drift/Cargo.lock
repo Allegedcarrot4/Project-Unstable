@@ -382,6 +382,7 @@ dependencies = [
  "drift",
  "drift-core",
  "js-sys",
+ "rustls",
  "serde",
  "serde-wasm-bindgen",
  "wasm-bindgen",

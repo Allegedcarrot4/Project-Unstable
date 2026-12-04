@@ -42,11 +42,18 @@ pub fn build_client_config(opts: &TlsOptions) -> Result<Arc<ClientConfig>> {
     if !opts.alpn.is_empty() {
         config.alpn_protocols = opts.alpn.iter().map(|s| s.as_bytes().to_vec()).collect();
     } else {
-        // We only speak HTTP/1.1 today. Advertising it explicitly is what
-        // browsers do, and it stops a server from guessing.
+        // Advertise h2 first, fall back to http/1.1. This lets an HTTP/2
+        // server negotiate h2, while remaining compatible with HTTP/1.1
+        //-only servers. On WASM we explicitly advertise both; on desktop we
+        // leave ALPN empty so the server decides via its own config.
         #[cfg(target_arch = "wasm32")]
         {
-            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Leave ALPN empty on desktop; the server selects its preferred
+            // protocol via its own configuration.
         }
     }
 

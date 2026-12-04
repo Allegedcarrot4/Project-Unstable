@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use js_sys::{Object, Reflect, Uint8Array};
 use drift_core::options::TlsOptions;
-use drift_core::pool::ConnectionPool;
+use drift_core::pool::{ConnectionPool, Http2Pool};
 use drift_core::transport::{MessagePortTransport, WebSocketWasmTransport, WispTransport};
 use drift_core::wisp::Mux;
 use drift_core::{StreamingResponse, WispHandle};
@@ -38,6 +38,8 @@ struct ConnectionState {
     mux: RefCell<Option<Arc<Mux>>>,
     /// Kept-alive origin connections, shared by every fetch on this instance.
     pool: Arc<ConnectionPool>,
+    /// Kept-alive HTTP/2 connections, shared by every fetch on this instance.
+    h2_pool: Arc<Http2Pool>,
     /// Built once so rustls' session cache survives between handshakes.
     tls_config: RefCell<Option<Arc<rustls::ClientConfig>>>,
 }
@@ -49,6 +51,7 @@ impl ConnectionState {
             moonbeam_port: RefCell::new(None),
             mux: RefCell::new(None),
             pool: Arc::new(ConnectionPool::new()),
+            h2_pool: Arc::new(Http2Pool::new()),
             tls_config: RefCell::new(None),
         })
     }
@@ -58,7 +61,11 @@ impl ConnectionState {
             return Ok(config.clone());
         }
         let mut opts = TlsOptions::default();
+        // Advertise h2 first; if the server supports it we’ll negotiate HTTP/2,
+        // otherwise we fall back to http/1.1. This is safe because rustls will
+        // pick the highest mutually-supported ALPN protocol.
         if opts.alpn.is_empty() {
+            opts.alpn.push("h2".to_string());
             opts.alpn.push("http/1.1".to_string());
         }
         let config = drift_core::tls::build_client_config(&opts)
@@ -324,6 +331,7 @@ async fn prepare_handle(
     let mut handle = WispHandle::new();
     handle.set_mux(mux);
     handle.set_pool(state.pool.clone());
+    handle.set_http2_pool(state.h2_pool.clone());
     handle.set_tls_config(state.client_config()?);
     handle
         .set_url(url)

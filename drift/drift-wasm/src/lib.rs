@@ -30,8 +30,3 @@ fn console_error_panic_hook_install() {
         web_sys::console::error_1(&JsValue::from_str(&msg));
     }));
 }
-
-/// The WebSocket/HTTPSession constructors are looked up on `globalThis` by
-/// `LibCurl`'s getters. The JS adapter (`public/drift/index.mjs`) registers
-/// them after importing this module; no wasm-bindgen `inline_js` snippet is
-/// needed (those are awkward to resolve for the `web` target).

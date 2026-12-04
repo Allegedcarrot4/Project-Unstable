@@ -13,6 +13,8 @@ use crate::options::{
     TimeoutOptions, TlsOptions,
 };
 use crate::pool::ConnectionPool;
+#[cfg(feature = "http2")]
+use crate::pool::Http2Pool;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::proxy::apply_chain;
 use crate::proxy::Proxy;
@@ -168,6 +170,8 @@ pub struct WispHandle {
 
     mux: Option<Arc<Mux>>,
     pool: Option<Arc<ConnectionPool>>,
+    #[cfg(feature = "http2")]
+    h2_pool: Option<Arc<Http2Pool>>,
     tls_config: Option<Arc<rustls::ClientConfig>>,
 }
 
@@ -187,6 +191,8 @@ impl std::fmt::Debug for WispHandle {
             .field("general", &self.general)
             .field("mux", &self.mux.as_ref().map(|_| "<Mux>"))
             .field("pool", &self.pool.as_ref().map(|_| "<Pool>"))
+            #[cfg(feature = "http2")]
+            .field("h2_pool", &self.h2_pool.as_ref().map(|_| "<Http2Pool>"))
             .field(
                 "tls_config",
                 &self.tls_config.as_ref().map(|_| "<ClientConfig>"),
@@ -373,6 +379,15 @@ impl WispHandle {
         self.pool = Some(pool);
     }
 
+    /// Attach a pool for reusing idle HTTP/2 connections.
+    ///
+    /// Without a pool the handle still speaks HTTP/2 when the origin
+    /// negotiates it; it just opens a fresh connection per request.
+    #[cfg(feature = "http2")]
+    pub fn set_http2_pool(&mut self, pool: Arc<Http2Pool>) {
+        self.h2_pool = Some(pool);
+    }
+
     /// Use a pre-built TLS config for every HTTPS request on this handle.
     ///
     /// Reusing one config (instead of rebuilding it per request) keeps
@@ -446,7 +461,7 @@ impl WispHandle {
                 Some(stream) => (stream, true),
                 None => {
                     let raw = self.open_raw(&parsed).await?;
-                    (self.wrap_tls(raw, &parsed).await?, false)
+                    (self.wrap_tls(raw, &parsed).await?.0, false)
                 }
             };
 
@@ -457,7 +472,7 @@ impl WispHandle {
                 // brand-new connection before surfacing the error.
                 Err(_) if reused => {
                     let raw = self.open_raw(&parsed).await?;
-                    let stream = self.wrap_tls(raw, &parsed).await?;
+                    let (stream, _) = self.wrap_tls(raw, &parsed).await?;
                     self.perform_http1_request(stream, &parsed).await?
                 }
                 Err(error) => return Err(error),
@@ -557,14 +572,17 @@ impl WispHandle {
     }
 
     /// Wrap a raw stream in TLS when the URL is `https://`.
+    ///
+    /// Returns the wrapped stream and the ALPN protocol the server selected,
+    /// so the caller can pick HTTP/2 or HTTP/1.1 for the request.
     #[allow(clippy::large_futures)]
     async fn wrap_tls(
         &self,
         raw: Box<dyn IoStream>,
         parsed: &ParsedUrl,
-    ) -> Result<Box<dyn IoStream>> {
+    ) -> Result<(Box<dyn IoStream>, Option<Vec<u8>>)> {
         if parsed.scheme != UrlScheme::Https {
-            return Ok(raw);
+            return Ok((raw, None));
         }
 
         let tls_config = self.client_config()?;
@@ -578,7 +596,12 @@ impl WispHandle {
                 .connect(server_name, raw)
                 .await
                 .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
-            Ok(Box::new(tls_stream))
+            let alpn = tls_stream
+                .get_ref()
+                .1
+                .alpn_protocol()
+                .map(<[u8]>::to_vec);
+            Ok((Box::new(tls_stream), alpn))
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -590,7 +613,12 @@ impl WispHandle {
                 .connect(server_name, compat_raw)
                 .await
                 .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
-            Ok(Box::new(tls_stream.compat()))
+            let alpn = tls_stream
+                .get_ref()
+                .1
+                .alpn_protocol()
+                .map(<[u8]>::to_vec);
+            Ok((Box::new(tls_stream.compat()), alpn))
         }
     }
 
@@ -621,31 +649,64 @@ impl WispHandle {
         let parsed = parse_url(&url)?;
         let key = connection_key(&parsed);
 
-        let (stream, reused) = match self
+        // 1. Reuse an idle HTTP/1.1 connection. Anything in this pool is
+        //    known to be HTTP/1.1 — h2 connections have their own pool.
+        if let Some(stream) = self
             .pool
             .as_ref()
             .and_then(|pool| pool.get(&key, parsed.port))
         {
-            Some(stream) => (stream, true),
-            None => {
-                let raw = self.open_raw(&parsed).await?;
-                (self.wrap_tls(raw, &parsed).await?, false)
+            if let Ok(head) = self.send_head(stream, &parsed).await {
+                return Ok(StreamingResponse::from_http1(
+                    head,
+                    self.pool.clone(),
+                    key,
+                    parsed.port,
+                ));
             }
-        };
+            // Stale keep-alive: fall through and open a fresh connection.
+        }
 
-        let head = match self.send_head(stream, &parsed).await {
-            Ok(head) => head,
-            // A pooled connection may have been closed by the origin between
-            // our reuse check and the write. Retry once on a fresh stream.
-            Err(_) if reused => {
-                let raw = self.open_raw(&parsed).await?;
-                let stream = self.wrap_tls(raw, &parsed).await?;
-                self.send_head(stream, &parsed).await?
+        // 2. Reuse an idle HTTP/2 connection.
+        #[cfg(feature = "http2")]
+        if let Some(conn) = self
+            .h2_pool
+            .as_ref()
+            .and_then(|pool| pool.get(&key, parsed.port))
+        {
+            if let Ok(head) = self.send_h2(conn, &parsed).await {
+                return Ok(StreamingResponse::from_http2(
+                    head,
+                    self.h2_pool.clone(),
+                    key,
+                    parsed.port,
+                ));
             }
-            Err(error) => return Err(error),
-        };
+            // Stale h2 connection: fall through and open a fresh one.
+        }
 
-        Ok(StreamingResponse::new(
+        // 3. Fresh connection. ALPN decides which protocol to speak.
+        let raw = self.open_raw(&parsed).await?;
+        let (stream, alpn) = self.wrap_tls(raw, &parsed).await?;
+
+        #[cfg(feature = "http2")]
+        if self.h2_pool.is_some() && alpn.as_deref() == Some(&b"h2"[..]) {
+            let conn = crate::http2::H2Conn::connect(stream)
+                .await
+                .map_err(|e| Error::Internal(format!("http2: {e}")))?;
+            let head = self.send_h2(conn, &parsed).await?;
+            return Ok(StreamingResponse::from_http2(
+                head,
+                self.h2_pool.clone(),
+                key,
+                parsed.port,
+            ));
+        }
+        #[cfg(not(feature = "http2"))]
+        let _ = alpn;
+
+        let head = self.send_head(stream, &parsed).await?;
+        Ok(StreamingResponse::from_http1(
             head,
             self.pool.clone(),
             key,
@@ -663,6 +724,25 @@ impl WispHandle {
             .await
             .map_err(|e| Error::Internal(format!("http1: {e}")))
     }
+
+    #[cfg(feature = "http2")]
+    async fn send_h2(
+        &self,
+        conn: crate::http2::H2Conn,
+        parsed: &ParsedUrl,
+    ) -> Result<crate::http2::ResponseHead2> {
+        let req = build_h2_request(self, parsed)?;
+        crate::http2::send_request_stream(conn, req, self.general.max_response_size)
+            .await
+            .map_err(|e| Error::Internal(format!("http2: {e}")))
+    }
+}
+
+/// Which protocol produced a streaming body.
+enum ResponseBody {
+    Http1(crate::http1::BodyReader<Box<dyn IoStream>>),
+    #[cfg(feature = "http2")]
+    Http2(crate::http2::Http2Body),
 }
 
 /// A response head plus a lazily-pulled body.
@@ -673,9 +753,11 @@ impl WispHandle {
 pub struct StreamingResponse {
     pub status: u16,
     pub headers: Vec<Header>,
-    body: Option<crate::http1::BodyReader<Box<dyn IoStream>>>,
+    body: Option<ResponseBody>,
     reusable: bool,
     pool: Option<Arc<ConnectionPool>>,
+    #[cfg(feature = "http2")]
+    h2_pool: Option<Arc<Http2Pool>>,
     key: String,
     port: u16,
 }
@@ -691,38 +773,43 @@ impl std::fmt::Debug for StreamingResponse {
 }
 
 impl StreamingResponse {
-    fn new(
+    fn from_http1(
         head: crate::http1::ResponseHead<Box<dyn IoStream>>,
         pool: Option<Arc<ConnectionPool>>,
         key: String,
         port: u16,
     ) -> Self {
         let reusable = head.body.reusable();
-        let no_body = matches!(head.status.as_u16(), 101 | 204 | 205 | 304)
-            || head.status.is_informational();
-        let mut headers = Vec::with_capacity(head.headers.len());
-        for (name, value) in &head.headers {
-            let name = name.as_str();
-            // The body arrives as a stream, so framing headers no longer
-            // describe what the caller will read. `content-encoding` is kept
-            // so the caller can decode the stream (unless there is no body).
-            if name.eq_ignore_ascii_case("content-length")
-                || name.eq_ignore_ascii_case("transfer-encoding")
-                || (no_body && name.eq_ignore_ascii_case("content-encoding"))
-            {
-                continue;
-            }
-            headers.push(Header {
-                name: name.to_string(),
-                value: value.to_str().unwrap_or("").to_string(),
-            });
-        }
+        let (status, headers) = split_head(head.status, &head.headers);
         Self {
-            status: head.status.as_u16(),
+            status,
             headers,
-            body: Some(head.body),
+            body: Some(ResponseBody::Http1(head.body)),
             reusable,
             pool,
+            #[cfg(feature = "http2")]
+            h2_pool: None,
+            key,
+            port,
+        }
+    }
+
+    #[cfg(feature = "http2")]
+    fn from_http2(
+        head: crate::http2::ResponseHead2,
+        h2_pool: Option<Arc<Http2Pool>>,
+        key: String,
+        port: u16,
+    ) -> Self {
+        let reusable = head.body.reusable();
+        let (status, headers) = split_head(head.status, &head.headers);
+        Self {
+            status,
+            headers,
+            body: Some(ResponseBody::Http2(head.body)),
+            reusable,
+            pool: None,
+            h2_pool,
             key,
             port,
         }
@@ -733,36 +820,86 @@ impl StreamingResponse {
     /// `None` means end of body. Returns an error if the connection dies
     /// mid-body or the response exceeds the configured size limit.
     pub async fn next_chunk(&mut self, max: usize) -> Result<Option<Vec<u8>>> {
-        let Some(mut reader) = self.body.take() else {
+        let Some(body) = self.body.take() else {
             return Ok(None);
         };
 
-        match reader.next_chunk(max).await {
-            Ok(Some(chunk)) => {
-                self.body = Some(reader);
-                Ok(Some(chunk.to_vec()))
-            }
-            Ok(None) => {
-                let reusable = self.reusable && reader.reusable();
-                let stream = reader.into_inner();
-                if reusable {
-                    if let Some(pool) = &self.pool {
-                        pool.put(&self.key, self.port, stream);
-                    }
+        match body {
+            ResponseBody::Http1(mut reader) => match reader.next_chunk(max).await {
+                Ok(Some(chunk)) => {
+                    self.body = Some(ResponseBody::Http1(reader));
+                    Ok(Some(chunk.to_vec()))
                 }
-                Ok(None)
-            }
-            Err(error) => {
-                // `reader` is dropped here, closing the connection.
-                Err(Error::Internal(format!("http1 body: {error}")))
-            }
+                Ok(None) => {
+                    let reusable = self.reusable && reader.reusable();
+                    let stream = reader.into_inner();
+                    if reusable {
+                        if let Some(pool) = &self.pool {
+                            pool.put(&self.key, self.port, stream);
+                        }
+                    }
+                    Ok(None)
+                }
+                Err(error) => {
+                    // `reader` is dropped here, closing the connection.
+                    Err(Error::Internal(format!("http1 body: {error}")))
+                }
+            },
+            #[cfg(feature = "http2")]
+            ResponseBody::Http2(mut h2) => match h2.next_chunk(max).await {
+                Ok(Some(chunk)) => {
+                    self.body = Some(ResponseBody::Http2(h2));
+                    Ok(Some(chunk.to_vec()))
+                }
+                Ok(None) => {
+                    if let Some(conn) = h2.into_conn() {
+                        if let Some(pool) = &self.h2_pool {
+                            pool.put(&self.key, self.port, conn);
+                        }
+                    }
+                    Ok(None)
+                }
+                Err(error) => Err(Error::Internal(format!("http2 body: {error}"))),
+            },
         }
     }
 
     /// Abandon the body and close the connection.
     pub fn cancel(&mut self) {
-        self.body = None;
+        #[cfg(feature = "http2")]
+        if let Some(ResponseBody::Http2(mut h2)) = self.body.take() {
+            h2.cancel();
+        }
+        #[cfg(not(feature = "http2"))]
+        {
+            self.body = None;
+        }
     }
+}
+
+/// Split a response head into the status/headers a streaming caller sees.
+///
+/// Framing headers no longer describe what the caller reads, so they are
+/// dropped. `content-encoding` is kept so the caller can decode the stream
+/// (unless the status forbids a body).
+fn split_head(status: http::StatusCode, headers: &http::HeaderMap) -> (u16, Vec<Header>) {
+    let no_body = matches!(status.as_u16(), 101 | 204 | 205 | 304)
+        || status.is_informational();
+    let mut out = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let name = name.as_str();
+        if name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+            || (no_body && name.eq_ignore_ascii_case("content-encoding"))
+        {
+            continue;
+        }
+        out.push(Header {
+            name: name.to_string(),
+            value: value.to_str().unwrap_or("").to_string(),
+        });
+    }
+    (status.as_u16(), out)
 }
 
 fn connection_key(parsed: &ParsedUrl) -> String {
@@ -892,6 +1029,91 @@ fn build_request(handle: &WispHandle, parsed: &ParsedUrl) -> Result<crate::http1
 
 fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Build the h2 request for one hop.
+///
+/// h2 derives `:scheme`, `:authority` and `:path` from the request URI, and
+/// forbids the HTTP/1.1 connection-specific headers, so this is not just
+/// `build_request` with a different type.
+#[cfg(feature = "http2")]
+fn build_h2_request(
+    handle: &WispHandle,
+    parsed: &ParsedUrl,
+) -> Result<http::Request<bytes::Bytes>> {
+    let mut headers = http::HeaderMap::new();
+    for h in &handle.headers {
+        let name = http::header::HeaderName::from_bytes(h.name.as_bytes())
+            .map_err(|e| Error::Config(format!("bad header name {:?}: {e}", h.name)))?;
+        if is_connection_specific(&name) {
+            continue;
+        }
+        let value = http::HeaderValue::from_str(&h.value)
+            .map_err(|e| Error::Config(format!("bad header value: {e}")))?;
+        headers.append(name, value);
+    }
+    if !headers.contains_key(http::header::USER_AGENT) {
+        headers.insert(
+            http::header::USER_AGENT,
+            http::HeaderValue::from_str(&handle.general.user_agent)
+                .map_err(|e| Error::Config(format!("bad user-agent: {e}")))?,
+        );
+    }
+    if !headers.contains_key(http::header::ACCEPT_ENCODING) {
+        if let Some(v) = crate::compression::accept_encoding_header(handle.general.compression) {
+            headers.insert(
+                http::header::ACCEPT_ENCODING,
+                http::HeaderValue::from_static(v),
+            );
+        }
+    }
+
+    let default_port = match parsed.scheme {
+        UrlScheme::Http => 80,
+        UrlScheme::Https => 443,
+    };
+    let authority = if parsed.port == default_port {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    };
+    let scheme = match parsed.scheme {
+        UrlScheme::Http => "http",
+        UrlScheme::Https => "https",
+    };
+    let uri: http::Uri = format!("{scheme}://{authority}{}", parsed.path)
+        .parse()
+        .map_err(|e| Error::Config(format!("bad h2 uri: {e}")))?;
+
+    let method = http::Method::from_bytes(handle.method.as_str().as_bytes())
+        .map_err(|e| Error::Config(format!("bad method {:?}: {e}", handle.method)))?;
+
+    let body = match &handle.body {
+        Body::Empty => bytes::Bytes::new(),
+        Body::Bytes(v) => bytes::Bytes::copy_from_slice(v),
+        Body::Text(s) => bytes::Bytes::copy_from_slice(s.as_bytes()),
+    };
+
+    let mut builder = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .version(http::Version::HTTP_2);
+    if let Some(hs) = builder.headers_mut() {
+        *hs = headers;
+    }
+    builder
+        .body(body)
+        .map_err(|e| Error::Config(format!("bad h2 request: {e}")))
+}
+
+/// Headers HTTP/2 forbids (RFC 9113 §8.2.2) plus `host`, which `:authority`
+/// replaces.
+#[cfg(feature = "http2")]
+fn is_connection_specific(name: &http::header::HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "host"
+    )
 }
 
 fn resolve_url(base: &str, location: &str) -> String {

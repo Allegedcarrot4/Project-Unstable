@@ -79,3 +79,7 @@ attached_assets/screenshot-*.png
 # Mue binary images
 artifacts/app/public/mue/assets/offline-images/
 artifacts/app/public/mue/assets/welcome-images/
+
+# Rust build output and local cargo check logs
+drift/target/
+drift/*check*.txt
