@@ -44,6 +44,10 @@ tokio = { version = "1", default-features = false, features = ["net"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+# `parking_lot` pulls in `instant`, whose default wasm backend has no clock.
+# The `wasm-bindgen` feature routes `Instant::now` to `Date.now`; without it
+# the wasm link fails with `undefined symbol: now`.
+instant = { version = "0.1", features = ["wasm-bindgen"] }
 ring = { version = "*", features = ["wasm32_unknown_unknown_js"] }
 rustls-pki-types = { version = "1", features = ["web"] }
 # TLS-over-wisp on wasm32: futures-rustls works without tokio-rustls's
