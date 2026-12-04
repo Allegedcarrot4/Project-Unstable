@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>transport bench</title>
+    <style>
+      body { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 16px; }
+      pre { white-space: pre-wrap; }
+      table { border-collapse: collapse; margin-top: 12px; }
+      th, td { border: 1px solid #bbb; padding: 3px 8px; text-align: right; }
+      th:first-child, td:first-child { text-align: left; }
+      .err { color: #b00; }
+    </style>
+  </head>
+  <body>
+    <p>
+      Runs each bare-mux transport directly (no UV) and reports median
+      time-to-response and time-to-body across rounds.
+      <button id="go">run</button>
+    </p>
+    <pre id="log"></pre>
+    <div id="table"></div>
+    <script type="module">
+      const params = new URLSearchParams(location.search);
+      const rounds = Number(params.get("rounds") || 7);
+      const modes = (params.get("modes") || "drift,libcurl").split(",");
+      const urls = (
+        params.get("urls") ||
+        [
+          "https://example.com/",
+          "https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js",
+          "https://speed.cloudflare.com/__down?bytes=1048576",
+        ].join(",")
+      ).split(",");
+
+      const wisp =
+        (location.protocol === "https:" ? "wss:" : "ws:") +
+        "//" +
+        location.host +
+        "/api/wisp/";
+
+      const logEl = document.getElementById("log");
+      const log = (line) => {
+        logEl.textContent += line + "\n";
+      };
+
+      const MODULES = {
+        drift: "/drift/index.mjs",
+        libcurl: "/libcurl/index.mjs",
+        epoxy: "/epoxy/index.mjs",
+      };
+
+      const median = (xs) => {
+        const s = [...xs].sort((a, b) => a - b);
+        if (!s.length) return NaN;
+        const m = s.length >> 1;
+        return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+      };
+
+      async function make(mode) {
+        const mod = await import(MODULES[mode] + "?v=" + Date.now());
+        const t = new mod.default({ wisp });
+        await t.init();
+        return t;
+      }
+
+      async function once(t, url) {
+        const start = performance.now();
+        const resp = await t.request(new URL(url), "GET", undefined, {}, null);
+        const head = performance.now() - start;
+        let bytes = 0;
+        if (resp.body) {
+          const buf = await new Response(resp.body).arrayBuffer();
+          bytes = buf.byteLength;
+        }
+        return {
+          status: resp.status,
+          head,
+          total: performance.now() - start,
+          bytes,
+        };
+      }
+
+      async function bench(mode) {
+        const rows = [];
+        let t;
+        try {
+          t = await make(mode);
+        } catch (err) {
+          return { mode, error: String(err), rows: [] };
+        }
+        for (const url of urls) {
+          const samples = [];
+          try {
+            await once(t, url); // warm-up (connection + TLS)
+          } catch (err) {
+            log(`${mode} warm-up failed for ${url}: ${err}`);
+          }
+          for (let i = 0; i < rounds; i++) {
+            try {
+              samples.push(await once(t, url));
+            } catch (err) {
+              log(`${mode} ${url} #${i} failed: ${err}`);
+            }
+          }
+          rows.push({
+            url,
+            n: samples.length,
+            head: median(samples.map((s) => s.head)),
+            total: median(samples.map((s) => s.total)),
+            bytes: samples.length ? samples[samples.length - 1].bytes : 0,
+            status: samples.length ? samples[samples.length - 1].status : 0,
+          });
+        }
+        return { mode, rows };
+      }
+
+      function render(results) {
+        const table = document.getElementById("table");
+        const urlSet = [...new Set(results.flatMap((r) => r.rows.map((x) => x.url)))];
+        let html = "<table><thead><tr><th>url</th>";
+        for (const r of results) html += `<th>${r.mode} head</th><th>${r.mode} total</th>`;
+        html += "</tr></thead><tbody>";
+        for (const url of urlSet) {
+          html += `<tr><td>${url}</td>`;
+          for (const r of results) {
+            const row = r.rows.find((x) => x.url === url);
+            html += row
+              ? `<td>${row.head.toFixed(1)}</td><td>${row.total.toFixed(1)}</td>`
+              : "<td class=err>err</td><td class=err>err</td>";
+          }
+          html += "</tr>";
+        }
+        html += "</tbody></table>";
+        table.innerHTML = html;
+      }
+
+      async function run() {
+        logEl.textContent = "";
+        log(`wisp: ${wisp}`);
+        log(`rounds: ${rounds}`);
+        const results = [];
+        for (const mode of modes) {
+          log(`--- ${mode} ---`);
+          const res = await bench(mode);
+          if (res.error) log(`  ${res.error}`);
+          for (const row of res.rows) {
+            log(
+              `  ${row.url}  head=${row.head.toFixed(1)}ms total=${row.total.toFixed(1)}ms ` +
+                `bytes=${row.bytes} status=${row.status} n=${row.n}`
+            );
+          }
+          results.push(res);
+        }
+        render(results);
+        window.__benchResult = results;
+        log("done");
+      }
+
+      document.getElementById("go").addEventListener("click", run);
+      if (params.get("auto") === "1") run();
+    </script>
+  </body>
+</html>

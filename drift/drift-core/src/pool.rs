@@ -1,28 +1,31 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tokio::time::Instant;
 
 use crate::handle::IoStream;
 
 const MAX_PER_HOST: usize = 4;
-const IDLE_TIMEOUT_SECS: u64 = 30;
 
-struct PooledConnection {
-    stream: Box<dyn IoStream>,
-    expires_at: Instant,
-}
-
+/// A small keep-alive connection pool.
+///
+/// Deliberately clock-free: `std::time::Instant::now()` panics on
+/// `wasm32-unknown-unknown`, and the browser side needs this pool most. A
+/// pooled connection that the origin has since closed is detected on reuse
+/// (the request fails) and retried on a fresh stream by `handle.rs`, so an
+/// idle timeout buys little in practice. The per-host cap bounds memory.
 pub struct ConnectionPool {
-    inner: Mutex<HashMap<(String, u16), Vec<PooledConnection>>>,
+    inner: Mutex<HashMap<(String, u16), Vec<Box<dyn IoStream>>>>,
 }
 
 impl ConnectionPool {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
         }
     }
 
+    /// Take a kept-alive connection for `host:port`, if any.
+    ///
     /// # Panics
     ///
     /// Panics if the internal mutex is poisoned.
@@ -30,15 +33,15 @@ impl ConnectionPool {
         let mut map = self.inner.lock().unwrap();
         let key = (host.to_string(), port);
         let connections = map.get_mut(&key)?;
-        let now = Instant::now();
-        connections.retain(|c| c.expires_at > now);
-        let stream = connections.pop().map(|c| c.stream);
+        let stream = connections.pop();
         if connections.is_empty() {
             map.remove(&key);
         }
         stream
     }
 
+    /// Return a fully-drained connection to the pool.
+    ///
     /// # Panics
     ///
     /// Panics if the internal mutex is poisoned.
@@ -46,24 +49,21 @@ impl ConnectionPool {
         let mut map = self.inner.lock().unwrap();
         let key = (host.to_string(), port);
         let connections = map.entry(key).or_default();
-        if connections.len() < MAX_PER_HOST {
-            connections.push(PooledConnection {
-                stream,
-                expires_at: Instant::now() + std::time::Duration::from_secs(IDLE_TIMEOUT_SECS),
-            });
+        if connections.len() >= MAX_PER_HOST {
+            // Drop the oldest rather than the newest: the newest is the most
+            // likely to still be alive.
+            connections.remove(0);
         }
+        connections.push(stream);
     }
 
+    /// Drop every pooled connection.
+    ///
     /// # Panics
     ///
     /// Panics if the internal mutex is poisoned.
     pub fn cleanup(&self) {
-        let mut map = self.inner.lock().unwrap();
-        let now = Instant::now();
-        map.retain(|_, connections| {
-            connections.retain(|c| c.expires_at > now);
-            !connections.is_empty()
-        });
+        self.inner.lock().unwrap().clear();
     }
 }
 

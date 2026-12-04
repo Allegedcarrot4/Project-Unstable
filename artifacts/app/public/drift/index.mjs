@@ -1,4 +1,8 @@
-import init, { LibCurl, LibCurlWebSocket } from "./drift_wasm_browser.mjs";
+import init, { LibCurl, LibCurlWebSocket, WispHTTPSession } from "./drift_wasm_browser.mjs";
+
+// `LibCurl`'s WebSocket/HTTPSession getters look these up on globalThis.
+globalThis.__drift_LibCurlWebSocket = LibCurlWebSocket;
+globalThis.__drift_HTTPSession = WispHTTPSession;
 
 var driftWasmUrl = new URL("./drift_wasm_bg.wasm", import.meta.url).href;
 

@@ -31,13 +31,7 @@ fn console_error_panic_hook_install() {
     }));
 }
 
-/// Register WASM classes on `globalThis` so LibCurl getters can find them.
-#[wasm_bindgen(inline_js = r#"
-import { LibCurlWebSocket, WispHTTPSession } from "./drift_wasm.js";
-const g = typeof globalThis !== "undefined" ? globalThis : window;
-if (g) {
-    g.__drift_LibCurlWebSocket = LibCurlWebSocket;
-    g.__drift_HTTPSession = WispHTTPSession;
-}
-"#)]
-extern "C" {}
+/// The WebSocket/HTTPSession constructors are looked up on `globalThis` by
+/// `LibCurl`'s getters. The JS adapter (`public/drift/index.mjs`) registers
+/// them after importing this module; no wasm-bindgen `inline_js` snippet is
+/// needed (those are awkward to resolve for the `web` target).

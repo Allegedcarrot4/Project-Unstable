@@ -1,0 +1,17 @@
+{
+  "name": "drift-wasm",
+  "type": "module",
+  "version": "1.0.2",
+  "license": "Apache-2.0",
+  "files": [
+    "drift_wasm_bg.wasm",
+    "drift_wasm.js",
+    "drift_wasm.d.ts",
+    "snippets"
+  ],
+  "main": "drift_wasm.js",
+  "types": "drift_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

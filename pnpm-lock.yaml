@@ -261,9 +261,6 @@ importers:
       '@nightnetwork/moonbeam':
         specifier: ^1.1.1
         version: 1.1.1
-      '@nightnetwork/nova':
-        specifier: ^1.1.0
-        version: 1.1.0
       '@supabase/supabase-js':
         specifier: ^2.105.4
         version: 2.110.8
@@ -1051,9 +1048,6 @@ packages:
 
   '@nightnetwork/moonbeam@1.1.1':
     resolution: {integrity: sha512-RhTykkTV0WzE03QjAYdBr7QQn1v6dZAc61a6UnyTfcl7gm5QunlkfuRXGw6BZs/VdevZ+Z4MLvJun9xOU4Ewng==}
-
-  '@nightnetwork/nova@1.1.0':
-    resolution: {integrity: sha512-zxi55SMf3ilmy7hkuzR99sZgzROnTGe5qLIQQGc1fABYEBEb00l28M4MImH9gOJGQAloHGWmcW630t3QhleIOA==}
 
   '@nodelib/fs.scandir@2.1.5':
     resolution: {integrity: sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g==}
@@ -5484,8 +5478,6 @@ snapshots:
   '@nightnetwork/moonbeam@1.1.1':
     dependencies:
       tcpip: 0.3.6
-
-  '@nightnetwork/nova@1.1.0': {}
 
   '@nodelib/fs.scandir@2.1.5':
     dependencies:

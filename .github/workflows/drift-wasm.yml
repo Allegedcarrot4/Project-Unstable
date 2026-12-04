@@ -4,6 +4,9 @@ name: Build drift WASM
 # maintainer's machine by Application Control, so CI produces the artefact and
 # publishes it to the `drift-wasm-pkg` branch (fetch that branch and copy
 # `drift/drift-wasm/pkg/*` into `artifacts/app/public/drift/`).
+#
+# The build log is published to the `drift-wasm-log` branch so failures can be
+# inspected without an authenticated Actions log download.
 on:
   workflow_dispatch:
   push:
@@ -21,6 +24,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -41,14 +45,33 @@ jobs:
         with:
           tool: wasm-pack
 
+      - name: Check
+        run: |
+          set -x
+          cargo check --target wasm32-unknown-unknown -p drift-wasm 2>&1 | tee check.log
+
       - name: Build
-        run: wasm-pack build drift/drift-wasm --target web --release --out-dir pkg --out-name drift_wasm
+        run: |
+          set -x
+          wasm-pack build drift/drift-wasm --target web --release \
+            --out-dir pkg --out-name drift_wasm 2>&1 | tee build.log
 
       - name: Show artefact
         run: ls -la drift/drift-wasm/pkg && du -h drift/drift-wasm/pkg/drift_wasm_bg.wasm
 
+      - name: Publish build log
+        if: always()
+        run: |
+          git config user.name "drift-wasm-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -B drift-wasm-log
+          touch build.log check.log
+          git add -f build.log check.log
+          git commit -m "Build log for ${GITHUB_SHA}" || true
+          git push --force origin drift-wasm-log
+
       - name: Publish artefact branch
-        if: github.event_name != 'pull_request'
+        if: success()
         run: |
           git config user.name "drift-wasm-bot"
           git config user.email "actions@users.noreply.github.com"
