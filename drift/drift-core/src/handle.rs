@@ -127,13 +127,16 @@ pub struct Header {
     pub value: String,
 }
 
-/// Placeholder response type. Phase 4 will replace with a real Response
-/// struct backed by streams.
+/// Buffered response returned by [`WispHandle::perform`].
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<Header>,
     pub body: Vec<u8>,
+    /// `true` when the response body was fully framed (content-length or
+    /// chunked) and the origin did not ask to close the connection, so the
+    /// underlying stream can be returned to the pool.
+    pub reusable: bool,
 }
 
 /// Combined `AsyncRead + AsyncWrite + Send + Unpin` trait for boxing
@@ -165,6 +168,7 @@ pub struct WispHandle {
 
     mux: Option<Arc<Mux>>,
     pool: Option<Arc<ConnectionPool>>,
+    tls_config: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl std::fmt::Debug for WispHandle {
@@ -183,6 +187,10 @@ impl std::fmt::Debug for WispHandle {
             .field("general", &self.general)
             .field("mux", &self.mux.as_ref().map(|_| "<Mux>"))
             .field("pool", &self.pool.as_ref().map(|_| "<Pool>"))
+            .field(
+                "tls_config",
+                &self.tls_config.as_ref().map(|_| "<ClientConfig>"),
+            )
             .field("proxy_chain", &self.proxy_chain)
             .finish()
     }
@@ -359,6 +367,23 @@ impl WispHandle {
         self.pool = Some(pool);
     }
 
+    /// Use a pre-built TLS config for every HTTPS request on this handle.
+    ///
+    /// Reusing one config (instead of rebuilding it per request) keeps
+    /// rustls' in-memory session cache alive, so subsequent connections to
+    /// the same origin resume the TLS session instead of doing a full
+    /// handshake.
+    pub fn set_tls_config(&mut self, config: Arc<rustls::ClientConfig>) {
+        self.tls_config = Some(config);
+    }
+
+    fn client_config(&self) -> Result<Arc<rustls::ClientConfig>> {
+        if let Some(config) = &self.tls_config {
+            return Ok(config.clone());
+        }
+        crate::tls::build_client_config(&self.tls)
+    }
+
     /// Set a proxy chain for direct connections (when no mux is configured).
     pub fn set_proxy_chain(&mut self, chain: Vec<Proxy>) {
         self.proxy_chain = chain;
@@ -386,8 +411,6 @@ impl WispHandle {
     /// - `Error::Internal` (wrapping) for wisp/TLS/HTTP failures.
     #[allow(clippy::too_many_lines, clippy::large_futures)]
     pub async fn perform(&mut self) -> Result<Response> {
-        use crate::wisp::{StreamType, WispStream, WispStreamIo};
-
         let url = self
             .url
             .as_deref()
@@ -405,58 +428,34 @@ impl WispHandle {
 
         loop {
             let parsed = parse_url(&current_url)?;
+            let key = connection_key(&parsed);
 
-            // Open a stream: either via wisp mux or direct TCP + proxy chain.
-            let raw: Box<dyn IoStream>;
-            if let Some(mux) = &self.mux {
-                let stream_handle = mux
-                    .open(&parsed.host, parsed.port, StreamType::Tcp)
-                    .await
-                    .map_err(|e| Error::Internal(format!("drift open: {e}")))?;
-                let ws_stream = WispStream::from_handle(mux.clone(), stream_handle);
-                raw = Box::new(WispStreamIo::new(ws_stream));
-            } else {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if self.proxy_chain.is_empty() {
-                        // Check the connection pool before opening a new TCP connection.
-                        raw = if let Some(pooled) = self.pool.as_ref().and_then(|p| p.get(&parsed.host, parsed.port)) {
-                            pooled
-                        } else {
-                            let addr = format!("{}:{}", parsed.host, parsed.port);
-                            let tcp = tokio::net::TcpStream::connect(&addr)
-                                .await
-                                .map_err(|e| Error::Internal(format!("tcp connect: {e}")))?;
-                            Box::new(tcp)
-                        };
-                    } else {
-                        let first = &self.proxy_chain[0];
-                        let addr = format!("{}:{}", first.host, first.port);
-                        let mut tcp = tokio::net::TcpStream::connect(&addr)
-                            .await
-                            .map_err(|e| Error::Internal(format!("tcp connect to proxy: {e}")))?;
-                        apply_chain(&mut tcp, &self.proxy_chain, &parsed.host, parsed.port)
-                            .await
-                            .map_err(|e| Error::Internal(format!("proxy chain: {e}")))?;
-                        raw = Box::new(tcp);
-                    }
+            // Reuse a kept-alive connection when one is available; otherwise
+            // open a fresh stream and (for HTTPS) perform the TLS handshake.
+            let (stream, reused) = match self
+                .pool
+                .as_ref()
+                .and_then(|pool| pool.get(&key, parsed.port))
+            {
+                Some(stream) => (stream, true),
+                None => {
+                    let raw = self.open_raw(&parsed).await?;
+                    (self.wrap_tls(raw, &parsed).await?, false)
                 }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = &self.proxy_chain;
-                    return Err(Error::Config(
-                        "direct TCP connections are not supported on wasm32; configure a wisp mux".into(),
-                    ));
+            };
+
+            let (resp, stream) = match self.perform_http1_request(stream, &parsed).await {
+                Ok(result) => result,
+                // Origins (and load balancers) close idle keep-alives without
+                // telling us. If the reuse itself failed, retry once on a
+                // brand-new connection before surfacing the error.
+                Err(_) if reused => {
+                    let raw = self.open_raw(&parsed).await?;
+                    let stream = self.wrap_tls(raw, &parsed).await?;
+                    self.perform_http1_request(stream, &parsed).await?
                 }
-            }
-
-            // Wrap in TLS if https, perform HTTP/1.1, and get the stream back.
-            let (resp, stream) = self.perform_http1_tls(raw, &parsed).await?;
-
-            let keep_alive = resp.headers.iter().any(|h| {
-                h.name.eq_ignore_ascii_case("connection")
-                    && h.value.split(',').any(|v| v.trim().eq_ignore_ascii_case("keep-alive"))
-            });
+                Err(error) => return Err(error),
+            };
 
             // Check for redirect.
             if remaining_redirects > 0 && is_redirect_status(resp.status) {
@@ -476,15 +475,12 @@ impl WispHandle {
                             self.method = Method::Get;
                         }
 
-                        // For redirects to the same host:port, return the stream
-                        // to the pool so the next loop iteration can reuse it.
-                        let next_parsed = parse_url(&next)?;
-                        if keep_alive
-                            && next_parsed.host == parsed.host
-                            && next_parsed.port == parsed.port
-                        {
+                        // The redirect body has been fully drained, so the
+                        // connection can serve the next hop (or another
+                        // request) instead of being thrown away.
+                        if resp.reusable {
                             if let Some(pool) = &self.pool {
-                                pool.put(&parsed.host, parsed.port, stream);
+                                pool.put(&key, parsed.port, stream);
                             }
                         }
 
@@ -497,9 +493,9 @@ impl WispHandle {
             }
 
             // No redirect: return stream to pool if keep-alive.
-            if keep_alive {
+            if resp.reusable {
                 if let Some(pool) = &self.pool {
-                    pool.put(&parsed.host, parsed.port, stream);
+                    pool.put(&key, parsed.port, stream);
                 }
             }
 
@@ -507,51 +503,108 @@ impl WispHandle {
         }
     }
 
-    /// Open a TLS-wrapped stream (if https) and perform HTTP/1.1.
-    /// Returns the response and the underlying stream (for potential pooling).
+    /// Open a raw byte stream to the origin (wisp tunnel, or direct TCP on
+    /// native targets). TLS is applied separately so a stream that came out
+    /// of the pool is never wrapped twice.
+    async fn open_raw(&self, parsed: &ParsedUrl) -> Result<Box<dyn IoStream>> {
+        use crate::wisp::{StreamType, WispStream, WispStreamIo};
+
+        if let Some(mux) = &self.mux {
+            let stream_handle = mux
+                .open(&parsed.host, parsed.port, StreamType::Tcp)
+                .await
+                .map_err(|e| Error::Internal(format!("drift open: {e}")))?;
+            let ws_stream = WispStream::from_handle(mux.clone(), stream_handle);
+            return Ok(Box::new(WispStreamIo::new(ws_stream)));
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.proxy_chain.is_empty() {
+                let addr = format!("{}:{}", parsed.host, parsed.port);
+                let tcp = tokio::net::TcpStream::connect(&addr)
+                    .await
+                    .map_err(|e| Error::Internal(format!("tcp connect: {e}")))?;
+                let _ = tcp.set_nodelay(self.tcp.nodelay);
+                Ok(Box::new(tcp))
+            } else {
+                let first = &self.proxy_chain[0];
+                let addr = format!("{}:{}", first.host, first.port);
+                let mut tcp = tokio::net::TcpStream::connect(&addr)
+                    .await
+                    .map_err(|e| Error::Internal(format!("tcp connect to proxy: {e}")))?;
+                let _ = tcp.set_nodelay(self.tcp.nodelay);
+                apply_chain(&mut tcp, &self.proxy_chain, &parsed.host, parsed.port)
+                    .await
+                    .map_err(|e| Error::Internal(format!("proxy chain: {e}")))?;
+                Ok(Box::new(tcp))
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = &self.proxy_chain;
+            Err(Error::Config(
+                "direct TCP connections are not supported on wasm32; configure a wisp mux".into(),
+            ))
+        }
+    }
+
+    /// Wrap a raw stream in TLS when the URL is `https://`.
     #[allow(clippy::large_futures)]
-    async fn perform_http1_tls(
+    async fn wrap_tls(
         &self,
         raw: Box<dyn IoStream>,
         parsed: &ParsedUrl,
-    ) -> Result<(Response, Box<dyn IoStream>)> {
+    ) -> Result<Box<dyn IoStream>> {
+        if parsed.scheme != UrlScheme::Https {
+            return Ok(raw);
+        }
+
+        let tls_config = self.client_config()?;
+        let server_name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
+            .map_err(|e| Error::Config(format!("invalid server name: {e}")))?;
+
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if parsed.scheme == UrlScheme::Https {
-                let tls_config = crate::tls::build_client_config(&self.tls)?;
-                let server_name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
-                    .map_err(|e| Error::Config(format!("invalid server name: {e}")))?;
-                let connector = tokio_rustls::TlsConnector::from(tls_config);
-                let tls_stream = connector
-                    .connect(server_name, raw)
-                    .await
-                    .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
-                let (resp, tls_stream) = perform_http1(tls_stream, parsed, self).await?;
-                return Ok((resp, Box::new(tls_stream)));
-            }
-            perform_http1(raw, parsed, self).await
+            let connector = tokio_rustls::TlsConnector::from(tls_config);
+            let tls_stream = connector
+                .connect(server_name, raw)
+                .await
+                .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
+            Ok(Box::new(tls_stream))
         }
 
         #[cfg(target_arch = "wasm32")]
         {
             use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
-            if parsed.scheme == UrlScheme::Https {
-                let tls_config = crate::tls::build_client_config(&self.tls)?;
-                let server_name = rustls::pki_types::ServerName::try_from(parsed.host.clone())
-                    .map_err(|e| Error::Config(format!("invalid server name: {e}")))?;
-                let compat_raw = raw.compat();
-                let connector = futures_rustls::TlsConnector::from(tls_config);
-                let tls_stream = connector
-                    .connect(server_name, compat_raw)
-                    .await
-                    .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
-                let tokio_tls = tls_stream.compat();
-                let (resp, tokio_tls) = perform_http1(tokio_tls, parsed, self).await?;
-                return Ok((resp, Box::new(tokio_tls)));
-            }
-            perform_http1(raw, parsed, self).await
+            let compat_raw = raw.compat();
+            let connector = futures_rustls::TlsConnector::from(tls_config);
+            let tls_stream = connector
+                .connect(server_name, compat_raw)
+                .await
+                .map_err(|e| Error::Internal(format!("tls handshake: {e}")))?;
+            Ok(Box::new(tls_stream.compat()))
         }
     }
+
+    /// Send one HTTP/1.1 request on an already-connected (and, for HTTPS,
+    /// already-TLS-wrapped) stream.
+    async fn perform_http1_request(
+        &self,
+        stream: Box<dyn IoStream>,
+        parsed: &ParsedUrl,
+    ) -> Result<(Response, Box<dyn IoStream>)> {
+        perform_http1(stream, parsed, self).await
+    }
+}
+
+fn connection_key(parsed: &ParsedUrl) -> String {
+    let scheme = match parsed.scheme {
+        UrlScheme::Http => "http",
+        UrlScheme::Https => "https",
+    };
+    format!("{scheme}://{}", parsed.host)
 }
 
 #[allow(clippy::large_futures)]
@@ -598,6 +651,12 @@ where
             headers.insert(http::header::ACCEPT_ENCODING, http::HeaderValue::from_static(v));
         }
     }
+    if !headers.contains_key(http::header::CONNECTION) {
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("keep-alive"),
+        );
+    }
 
     let method_bytes = handle.method.as_str().as_bytes();
     let method = http::Method::from_bytes(method_bytes)
@@ -635,8 +694,17 @@ where
 
     let mut out_headers = Vec::with_capacity(resp.headers.len());
     for (name, value) in &resp.headers {
+        // The body handed to the caller is decoded, so the encoding/length
+        // headers that described the wire body no longer apply.
+        let name_str = name.as_str();
+        if name_str.eq_ignore_ascii_case("content-encoding")
+            || name_str.eq_ignore_ascii_case("content-length")
+            || name_str.eq_ignore_ascii_case("transfer-encoding")
+        {
+            continue;
+        }
         out_headers.push(Header {
-            name: name.as_str().to_string(),
+            name: name_str.to_string(),
             value: value.to_str().unwrap_or("").to_string(),
         });
     }
@@ -646,6 +714,7 @@ where
             status: resp.status.as_u16(),
             headers: out_headers,
             body: final_body.to_vec(),
+            reusable: resp.reusable,
         },
         stream,
     ))

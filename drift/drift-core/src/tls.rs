@@ -41,6 +41,13 @@ pub fn build_client_config(opts: &TlsOptions) -> Result<Arc<ClientConfig>> {
 
     if !opts.alpn.is_empty() {
         config.alpn_protocols = opts.alpn.iter().map(|s| s.as_bytes().to_vec()).collect();
+    } else {
+        // We only speak HTTP/1.1 today. Advertising it explicitly is what
+        // browsers do, and it stops a server from guessing.
+        #[cfg(target_arch = "wasm32")]
+        {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        }
     }
 
     Ok(Arc::new(config))

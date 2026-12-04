@@ -50,6 +50,10 @@ pub struct Http1Response {
     /// `true` if the response contained a `Connection: keep-alive` header,
     /// indicating the underlying stream can be reused for subsequent requests.
     pub connection_keep_alive: bool,
+    /// `true` when the connection can safely carry another request: the body
+    /// was fully framed (or there was no body) and the origin did not ask to
+    /// close the connection.
+    pub reusable: bool,
 }
 
 /// Send an HTTP/1.1 request on the given stream and read the full response.
@@ -81,12 +85,41 @@ where
     let (version, status, headers) = parse_response_head(&buf[..header_end])?;
 
     // ---- Read the body ----
-    let body = read_body(stream, &headers, &buf[header_end..], max_response_bytes).await?;
+    let no_body = req.method == Method::HEAD || status_has_no_body(status);
+    let body = if no_body {
+        Bytes::new()
+    } else {
+        read_body(stream, &headers, &buf[header_end..], max_response_bytes).await?
+    };
 
-    let connection_keep_alive = headers
+    let connection_tokens = headers
         .get(http::header::CONNECTION)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_lowercase() == "keep-alive");
+        .unwrap_or("");
+    let connection_close = connection_tokens
+        .split(',')
+        .any(|v| v.trim().eq_ignore_ascii_case("close"));
+    let connection_keep_alive = connection_tokens
+        .split(',')
+        .any(|v| v.trim().eq_ignore_ascii_case("keep-alive"));
+
+    // Without a framing header the body is close-delimited, so the stream
+    // cannot be reused even when the origin did not send `Connection: close`.
+    let framed = no_body
+        || headers.contains_key(http::header::CONTENT_LENGTH)
+        || headers
+            .get(http::header::TRANSFER_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+
+    let reusable = if connection_close {
+        false
+    } else if version == Version::HTTP_11 {
+        framed
+    } else {
+        // HTTP/1.0 only keeps the connection alive when it says so.
+        connection_keep_alive && framed
+    };
 
     Ok(Http1Response {
         version,
@@ -94,7 +127,12 @@ where
         headers,
         body,
         connection_keep_alive,
+        reusable,
     })
+}
+
+fn status_has_no_body(status: StatusCode) -> bool {
+    status.is_informational() || matches!(status.as_u16(), 204 | 205 | 304)
 }
 
 /// Encode a request into wire bytes.

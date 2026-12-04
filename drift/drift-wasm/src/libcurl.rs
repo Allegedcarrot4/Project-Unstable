@@ -17,6 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Object, Reflect, Uint8Array};
+use drift_core::options::TlsOptions;
+use drift_core::pool::ConnectionPool;
 use drift_core::transport::{MessagePortTransport, WebSocketWasmTransport, WispTransport};
 use drift_core::wisp::Mux;
 use drift_core::WispHandle;
@@ -34,6 +36,10 @@ struct ConnectionState {
     wisp_url: RefCell<Option<String>>,
     moonbeam_port: RefCell<Option<web_sys::MessagePort>>,
     mux: RefCell<Option<Arc<Mux>>>,
+    /// Kept-alive origin connections, shared by every fetch on this instance.
+    pool: Arc<ConnectionPool>,
+    /// Built once so rustls' session cache survives between handshakes.
+    tls_config: RefCell<Option<Arc<rustls::ClientConfig>>>,
 }
 
 impl ConnectionState {
@@ -42,7 +48,23 @@ impl ConnectionState {
             wisp_url: RefCell::new(None),
             moonbeam_port: RefCell::new(None),
             mux: RefCell::new(None),
+            pool: Arc::new(ConnectionPool::new()),
+            tls_config: RefCell::new(None),
         })
+    }
+
+    fn client_config(&self) -> Result<Arc<rustls::ClientConfig>, JsValue> {
+        if let Some(config) = self.tls_config.borrow().as_ref() {
+            return Ok(config.clone());
+        }
+        let mut opts = TlsOptions::default();
+        if opts.alpn.is_empty() {
+            opts.alpn.push("http/1.1".to_string());
+        }
+        let config = drift_core::tls::build_client_config(&opts)
+            .map_err(|e| JsValue::from_str(&format!("LibCurl: tls config: {e}")))?;
+        *self.tls_config.borrow_mut() = Some(config.clone());
+        Ok(config)
     }
 
     async fn ensure_mux(&self) -> Result<Arc<Mux>, JsValue> {
@@ -166,6 +188,8 @@ impl LibCurlJs {
         let mux = self.state.ensure_mux().await?;
         let mut handle = WispHandle::new();
         handle.set_mux(mux);
+        handle.set_pool(self.state.pool.clone());
+        handle.set_tls_config(self.state.client_config()?);
         handle
             .set_url(&url)
             .map_err(|e| JsValue::from_str(&format!("set_url: {e}")))?;
