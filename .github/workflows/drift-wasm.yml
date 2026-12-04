@@ -1,0 +1,58 @@
+name: Build drift WASM
+
+# Builds the WASM transport used by the app. Local builds are blocked on the
+# maintainer's machine by Application Control, so CI produces the artefact and
+# publishes it to the `drift-wasm-pkg` branch (fetch that branch and copy
+# `drift/drift-wasm/pkg/*` into `artifacts/app/public/drift/`).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "drift/**"
+      - ".github/workflows/drift-wasm.yml"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: drift
+
+      # ring's wasm build wants clang.
+      - name: Install LLVM/clang
+        run: sudo apt-get update && sudo apt-get install -y llvm clang
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Build
+        run: wasm-pack build drift/drift-wasm --target web --release --out-dir pkg --out-name drift_wasm
+
+      - name: Show artefact
+        run: ls -la drift/drift-wasm/pkg && du -h drift/drift-wasm/pkg/drift_wasm_bg.wasm
+
+      - name: Publish artefact branch
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "drift-wasm-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -B drift-wasm-pkg
+          git add -f drift/drift-wasm/pkg
+          git commit -m "Build drift WASM from ${GITHUB_SHA}"
+          git push --force origin drift-wasm-pkg

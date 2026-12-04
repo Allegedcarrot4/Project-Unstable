@@ -41,7 +41,6 @@ import {
   decodeProxyUrlAdvanced,
 } from "./lib/proxy";
 import type { ScramjetCtrl } from "./lib/proxy";
-import { createWispTransport, getLibCurlInstance } from "./lib/wisp-transport";
 import { createRelay, attachClient, getRelayStats, closeRelay } from "./lib/wisp-relay";
 import { detectSecurly } from "./lib/securly";
 import {
@@ -1020,26 +1019,6 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       emitStatus({ phase: "ready", transport: label as any, bare: bareNum });
     };
 
-    const tryWispTransport = async () => {
-      // Wisp transport via bare-mux using @nightnetwork/nova. Try every
-      // configured relay in order before giving up.
-      let lastErr: unknown = null;
-      for (const url of wispUrls) {
-        try {
-          const transport = await createWispTransport({ wisp: url });
-          await bareConn.setTransport("/drift/index.mjs", [transport]);
-          applyEncryption();
-          transportSet = true;
-          emitStatus({ phase: "ready", transport: "drift", bare: bareNum });
-          return;
-        } catch (err) {
-          lastErr = err;
-          console.warn("Wisp bare-mux transport failed:", url, err);
-        }
-      }
-      throw lastErr ?? new Error("All Wisp transports failed");
-    };
-
     // libcurl/epoxy accept a wisp URL per call, so loop the relay list.
     const tryWithWispList = async (loader: string, label: string) => {
       let lastErr: unknown = null;
@@ -1066,18 +1045,17 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     const runMode = mode as TransportMode;
     if (runMode === "bare") {
       // Frontend-only builds have no bundled bare server, so fall back to Wisp.
-      if (isFrontendOnly) { try { await tryWispTransport(); } catch { /* fall through */ } }
+      if (isFrontendOnly) { try { await tryDrift(); } catch { /* fall through */ } }
       else try { await tryBare(); } catch { /* fall through */ }
     } else if (runMode === "epoxy") {
       try { await tryEpoxy(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else if (runMode === "wisp") {
       try { await tryWisp(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else if (runMode === "drift") {
-      // Use new Wisp transport (Nova-based) for drift mode
-      try { await tryWispTransport(); } catch { if (!isFrontendOnly) await tryBare(); }
+      try { await tryDrift(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else {
-      // auto: wisp transport (drift) → wisp → relay → epoxy → bare
-      try { await tryWispTransport(); } catch {
+      // auto: drift → wisp → relay → epoxy → bare
+      try { await tryDrift(); } catch {
         if (!transportSet) try { await tryWisp(); } catch {}
         if (!transportSet && !isFrontendOnly) try { await tryRelay(); } catch {}
         if (!transportSet) try { await tryEpoxy(); } catch {}
@@ -1107,24 +1085,6 @@ async function switchBare(n: number, transportMode: TransportMode = "auto", wisp
 
     const applyEncryption = () => {
       if (useEncryption && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({ type: "ENIGMA", data: { enabled: true, key: ENIGMA_KEY } });
-    };
-
-    const tryWispTransport = async () => {
-      // Wisp transport via bare-mux using @nightnetwork/nova
-      let lastErr: unknown = null;
-      for (const url of wispUrls) {
-        try {
-          const transport = await createWispTransport({ wisp: url });
-          await bareConn.setTransport("/drift/index.mjs", [transport]);
-          applyEncryption();
-          emitStatus({ switching: false, transport: "drift", bare: n });
-          return;
-        } catch (err) {
-          lastErr = err;
-          console.warn("Wisp bare-mux transport failed:", url, err);
-        }
-      }
-      throw lastErr ?? new Error("All Wisp transports failed");
     };
 
     const tryWithWispList = async (loader: string, label: "drift" | "libcurl" | "epoxy") => {
@@ -1157,17 +1117,16 @@ async function switchBare(n: number, transportMode: TransportMode = "auto", wisp
     const runMode = mode as TransportMode;
     if (runMode === "bare") {
       if (!isFrontendOnly) await tryBare();
-      else await tryWispTransport();
+      else await tryDrift();
     } else if (runMode === "epoxy") {
       try { await tryEpoxy(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else if (runMode === "wisp") {
       try { await tryWisp(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else if (runMode === "drift") {
-      // Use new Wisp transport (Nova-based) for drift mode
-      try { await tryWispTransport(); } catch { if (!isFrontendOnly) await tryBare(); }
+      try { await tryDrift(); } catch { if (!isFrontendOnly) await tryBare(); }
     } else {
-      // auto: wisp transport (drift) → wisp → relay → epoxy → bare
-      try { await tryWispTransport(); } catch {
+      // auto: drift → wisp → relay → epoxy → bare
+      try { await tryDrift(); } catch {
         try { await tryWisp(); } catch {}
         if (!isFrontendOnly) try { await tryRelay(); } catch {}
         try { await tryEpoxy(); } catch {}

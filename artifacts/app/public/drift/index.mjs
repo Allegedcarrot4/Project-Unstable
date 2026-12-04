@@ -2,19 +2,100 @@ import init, { LibCurl, LibCurlWebSocket } from "./drift_wasm_browser.mjs";
 
 var driftWasmUrl = new URL("./drift_wasm_bg.wasm", import.meta.url).href;
 
-var wasmReady = false;
 var wasmInitPromise = null;
 
 function ensureWasmReady() {
   if (!wasmInitPromise) {
-    wasmInitPromise = init(driftWasmUrl).then(() => {
-      wasmReady = true;
-    });
+    wasmInitPromise = init(driftWasmUrl);
   }
   return wasmInitPromise;
 }
 
+// Hop-by-hop headers belong to the Wisp/TLS hop, not the response the page
+// receives. `content-encoding` is stripped because drift already hands us the
+// decoded body (and `content-length` then no longer describes it).
+const STRIPPED_RESPONSE_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-encoding",
+  "content-length",
+]);
+
+function headerValue(value) {
+  if (Array.isArray(value)) return value.join(", ");
+  return value == null ? "" : String(value);
+}
+
+function normalizeHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  if (typeof headers.forEach === "function" && typeof headers.get === "function") {
+    // Headers / Map-like
+    headers.forEach((value, key) => {
+      out[key] = headerValue(value);
+    });
+    return out;
+  }
+  for (const key of Object.keys(headers)) {
+    out[key] = headerValue(headers[key]);
+  }
+  return out;
+}
+
+async function readStream(stream) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk =
+      value instanceof Uint8Array
+        ? value
+        : new Uint8Array(value.buffer ?? value, value.byteOffset ?? 0, value.byteLength ?? value.length);
+    chunks.push(chunk);
+    total += chunk.byteLength;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function normalizeBody(body) {
+  if (body == null) return undefined;
+  if (typeof body === "string") return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return new Uint8Array(await body.arrayBuffer());
+  }
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
+    return readStream(body);
+  }
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+    return body.toString();
+  }
+  return String(body);
+}
+
+function abortError() {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
 class DriftClient {
+  ready = false;
   wisp;
   proxy;
   transport;
@@ -35,27 +116,56 @@ class DriftClient {
     await ensureWasmReady();
     this.client = new LibCurl();
     this.client.set_websocket(this.wisp);
+    // The WebSocket/HTTPSession constructors read the most recent LibCurl
+    // instance from a thread-local latch. Touching the getter populates it
+    // before anything tries `new LibCurlWebSocket(...)`.
+    void this.client.WebSocket;
+    this.ready = true;
   }
 
   async meta() {
+    return {};
   }
 
   async request(remote, method, body, headers, signal) {
-    let payload = await this.client.fetch(remote.href, {
+    if (signal && signal.aborted) throw abortError();
+
+    const pending = this.client.fetch(remote.href, {
       method,
-      headers,
-      body,
+      headers: normalizeHeaders(headers),
+      body: await normalizeBody(body),
       redirect: "manual",
-      signal,
     });
-    let respheaders = {};
-    for (let [key, value] of payload.headers) {
-      if (!respheaders[key]) {
-        respheaders[key] = [value];
+
+    // The WASM fetch has no cancellation hook, so at least reject the caller
+    // as soon as the signal fires instead of waiting for the response.
+    let onAbort;
+    let payload;
+    try {
+      payload = signal
+        ? await Promise.race([
+            pending,
+            new Promise((_, reject) => {
+              onAbort = () => reject(abortError());
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ])
+        : await pending;
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+
+    const respheaders = {};
+    for (const [key, value] of payload.headers) {
+      const name = key.toLowerCase();
+      if (STRIPPED_RESPONSE_HEADERS.has(name)) continue;
+      if (!respheaders[name]) {
+        respheaders[name] = [value];
       } else {
-        respheaders[key].push(value);
+        respheaders[name].push(value);
       }
     }
+
     return {
       body: payload.body,
       headers: respheaders,
@@ -65,7 +175,7 @@ class DriftClient {
   }
 
   connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
-    let socket = new LibCurlWebSocket(url.toString(), protocols);
+    const socket = new LibCurlWebSocket(url.toString(), protocols);
     socket.binaryType = "arraybuffer";
     socket.onopen = () => onopen("");
     socket.onclose = (event) => onclose(event.code, event.reason);
