@@ -36,6 +36,10 @@ server {
     gzip_vary on;
     gzip_comp_level 5;
     gzip_min_length 1024;
+    # The build already writes .gz sidecars for every JS/CSS/HTML asset. Serving
+    # those skips per-request compression entirely; nginx falls back to gzip on
+    # when a sidecar is missing.
+    gzip_static on;
     gzip_types text/plain text/css text/xml text/javascript application/javascript
                application/json application/manifest+json image/svg+xml application/wasm;
 
@@ -55,7 +59,12 @@ server {
     # match it. `'self'` keeps every in-app iframe working.
     add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' wss: ws: https:; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://lkssbtnxmejf.trickle.host https://y7c1z2r9ri.youware.app;" always;
 
-    location /api/ {
+    # `^~` is load-bearing: without it the asset regex below (…\.js|\.mjs|…$)
+    # wins over this prefix, so /api/baremod/index.mjs was answered from the
+    # static root as a 404 instead of reaching the API. bare-mux imports that
+    # module for the Bare transport, so choosing Bare in Settings failed
+    # instantly with "Failed to fetch dynamically imported module".
+    location ^~ /api/ {
         proxy_pass $api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

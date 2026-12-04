@@ -9,6 +9,7 @@ import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import http from "http";
 import https from "https";
+import zlib from "node:zlib";
 import { createServer } from "http";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -107,8 +108,20 @@ const app = Fastify({
 });
 
 await app.register(fastifyCompress, {
-  encodings: ["gzip", "deflate", "br"],
+  // Brotli is the right codec here: it is the strongest option every browser
+  // accepts, and there is no lz4/zstd Content-Encoding in browsers. The default
+  // brotli level (11) is far too slow for per-response work though — quality 4
+  // lands near gzip -9 size at a fraction of the CPU, which is what a
+  // latency-bound API wants. gzip stays as the fallback for old clients.
+  encodings: ["br", "gzip", "deflate"],
   threshold: 512,
+  brotliOptions: {
+    params: {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+    },
+  },
+  zlibOptions: { level: 6 },
 });
 
 await app.register(fastifyCors, {

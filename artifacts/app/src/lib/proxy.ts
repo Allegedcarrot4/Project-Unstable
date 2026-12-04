@@ -17,6 +17,13 @@ export interface ScramjetCtrl {
   encodeUrl(url: string | URL): string;
   decodeUrl(url: string | URL): string;
   createFrame(frame?: HTMLIFrameElement): any;
+  /**
+   * Patches the controller's stored config, rewrites it to IndexedDB and pushes
+   * it to the Scramjet service worker. The constructor only applies its config
+   * once per page load, so this is the only way to make a Settings change to
+   * the codec or transport take effect without a reload.
+   */
+  modifyConfig?(patch: Record<string, unknown>): Promise<void> | void;
 }
 
 // Settings subset needed for proxy decisions
