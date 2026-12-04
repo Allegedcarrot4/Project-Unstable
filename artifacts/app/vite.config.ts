@@ -35,10 +35,6 @@ const transportAssets: Array<{ from: string; to: string }> = [
     ),
     to: "epoxy/index.mjs",
   },
-  {
-    from: path.resolve(import.meta.dirname, "node_modules", "@allegedcarrot4", "drift", "drift_wasm_bg.wasm"),
-    to: "drift/drift_wasm_bg.wasm",
-  },
 ];
 
 function transportAssetsPlugin(): Plugin {

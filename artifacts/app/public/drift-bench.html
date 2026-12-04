@@ -59,26 +59,78 @@
       };
 
       async function make(mode) {
-        const mod = await import(MODULES[mode] + "?v=" + Date.now());
+        const url = MODULES[mode] + "?v=" + Date.now();
+        if (mode === "libcurl") {
+          // libcurl.js starts instantiating its inlined wasm at module
+          // evaluation and HTTPSession throws until that finishes, so wait for
+          // the document-level load event before constructing the client.
+          const loaded = new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error("libcurl wasm load timed out")),
+              20000
+            );
+            document.addEventListener(
+              "libcurl_load",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+          });
+          const mod = await import(url);
+          await loaded;
+          const t = new mod.default({ wisp });
+          await t.init();
+          return t;
+        }
+        const mod = await import(url);
         const t = new mod.default({ wisp });
         await t.init();
         return t;
       }
+
+      const hget = (headers, name) => {
+        if (!headers) return "";
+        if (typeof headers.get === "function") return headers.get(name) || "";
+        const value = headers[name] ?? headers[name.toLowerCase()];
+        if (value == null) return "";
+        return Array.isArray(value) ? value.join(", ") : String(value);
+      };
 
       async function once(t, url) {
         const start = performance.now();
         const resp = await t.request(new URL(url), "GET", undefined, {}, null);
         const head = performance.now() - start;
         let bytes = 0;
+        let chunks = 0;
+        let maxChunk = 0;
         if (resp.body) {
-          const buf = await new Response(resp.body).arrayBuffer();
-          bytes = buf.byteLength;
+          if (typeof resp.body.getReader === "function") {
+            const reader = resp.body.getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks++;
+              bytes += value.byteLength;
+              if (value.byteLength > maxChunk) maxChunk = value.byteLength;
+            }
+          } else {
+            const buf = await new Response(resp.body).arrayBuffer();
+            bytes = buf.byteLength;
+            chunks = 1;
+            maxChunk = bytes;
+          }
         }
         return {
           status: resp.status,
           head,
           total: performance.now() - start,
           bytes,
+          chunks,
+          maxChunk,
+          enc: hget(resp.headers, "content-encoding") || "identity",
+          clen: hget(resp.headers, "content-length") || "-",
         };
       }
 
@@ -104,13 +156,19 @@
               log(`${mode} ${url} #${i} failed: ${err}`);
             }
           }
+          const last = samples[samples.length - 1];
           rows.push({
             url,
             n: samples.length,
             head: median(samples.map((s) => s.head)),
             total: median(samples.map((s) => s.total)),
-            bytes: samples.length ? samples[samples.length - 1].bytes : 0,
-            status: samples.length ? samples[samples.length - 1].status : 0,
+            bytes: last ? last.bytes : 0,
+            status: last ? last.status : 0,
+            chunks: last ? last.chunks : 0,
+            maxChunk: last ? last.maxChunk : 0,
+            enc: last ? last.enc : "-",
+            clen: last ? last.clen : "-",
+            samples: samples.map((s) => ({ head: +s.head.toFixed(1), total: +s.total.toFixed(1) })),
           });
         }
         return { mode, rows };
@@ -148,7 +206,8 @@
           for (const row of res.rows) {
             log(
               `  ${row.url}  head=${row.head.toFixed(1)}ms total=${row.total.toFixed(1)}ms ` +
-                `bytes=${row.bytes} status=${row.status} n=${row.n}`
+                `bytes=${row.bytes} status=${row.status} n=${row.n} ` +
+                `enc=${row.enc} clen=${row.clen} chunks=${row.chunks} max=${row.maxChunk}`
             );
           }
           results.push(res);

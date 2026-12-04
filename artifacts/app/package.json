@@ -77,7 +77,6 @@
     "zod": "catalog:"
   },
   "dependencies": {
-    "@allegedcarrot4/drift": "1.0.5",
     "@animate-ui/react": "^2.4.6",
     "@mercuryworkshop/bare-mux": "^2.1.9",
     "@mercuryworkshop/epoxy-transport": "^3.0.1",

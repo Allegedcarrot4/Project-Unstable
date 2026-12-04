@@ -7,12 +7,26 @@
 
 use std::pin::Pin;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures::future::{select, Either};
+use futures::FutureExt;
 use http::{Request, Response, Version};
 use thiserror::Error;
 
 use crate::handle::IoStream;
+
+/// Receive window advertised for every HTTP/2 stream and connection.
+///
+/// The h2 default is 64 KiB, which makes a large download stall every few
+/// frames until a WINDOW_UPDATE makes the round trip through the Wisp relay.
+/// A wide window keeps the origin sending and lets TCP/Wisp backpressure, not
+/// HTTP/2 credit, set the pace.
+const H2_WINDOW_SIZE: u32 = 8 * 1024 * 1024;
+
+/// Largest frame we tell the origin it may send. The h2 default is 16 KiB;
+/// bigger frames mean fewer frame headers and fewer pulls across the
+/// wasm/JS boundary for the same number of bytes.
+const H2_MAX_FRAME_SIZE: u32 = 64 * 1024;
 
 /// HTTP/2 client errors.
 #[derive(Debug, Error)]
@@ -56,7 +70,11 @@ impl H2Conn {
     /// fails.
     pub async fn connect(stream: Box<dyn IoStream>) -> Result<Self, Http2Error> {
         let (client, conn): (h2::client::SendRequest<Bytes>, H2Connection) =
-            h2::client::handshake(stream)
+            h2::client::Builder::new()
+                .initial_window_size(H2_WINDOW_SIZE)
+                .initial_connection_window_size(H2_WINDOW_SIZE)
+                .max_frame_size(H2_MAX_FRAME_SIZE)
+                .handshake(stream)
                 .await
                 .map_err(|e| Http2Error::Handshake(e.to_string()))?;
         let mut conn = Box::pin(conn);
@@ -119,10 +137,11 @@ impl Http2Body {
     /// # Errors
     ///
     /// Protocol errors or an oversized response.
-    pub async fn next_chunk(&mut self, _max: usize) -> Result<Option<Bytes>, Http2Error> {
+    pub async fn next_chunk(&mut self, max: usize) -> Result<Option<Bytes>, Http2Error> {
         if self.done {
             return Ok(None);
         }
+        let max = max.clamp(1, 1024 * 1024);
 
         let outcome = {
             let Some(conn) = self.conn.as_mut() else {
@@ -136,35 +155,68 @@ impl Http2Body {
             }
         };
 
-        match outcome {
+        let first = match outcome {
             Ok(None) | Ok(Some(None)) => {
                 self.done = true;
-                Ok(None)
+                return Ok(None);
             }
-            Ok(Some(Some(Ok(chunk)))) => {
-                if let Some(max) = self.max_bytes {
-                    if self.total + chunk.len() as u64 > max {
-                        self.done = true;
-                        self.conn_ok = false;
-                        return Err(Http2Error::ResponseTooLarge);
-                    }
-                }
-                self.total += chunk.len() as u64;
-                // Return window credit so the server keeps sending.
-                let _ = self.recv.flow_control().release_capacity(chunk.len());
-                Ok(Some(chunk))
-            }
+            Ok(Some(Some(Ok(chunk)))) => chunk,
             Ok(Some(Some(Err(e)))) => {
                 self.done = true;
                 self.conn_ok = false;
-                Err(Http2Error::from(e))
+                return Err(Http2Error::from(e));
             }
             Err(e) => {
                 self.done = true;
                 self.conn_ok = false;
-                Err(e)
+                return Err(e);
+            }
+        };
+
+        let mut out = BytesMut::with_capacity(first.len());
+        self.account(first.len())?;
+        // Return window credit as soon as bytes are consumed, so the origin
+        // never waits on a credit round trip for space we already have.
+        let _ = self.recv.flow_control().release_capacity(first.len());
+        out.extend_from_slice(&first);
+
+        // Coalesce frames the h2 layer has already buffered. `RecvStream::data`
+        // is cancel safe, so polling once and dropping a pending future is
+        // safe; never waiting here keeps latency intact.
+        while out.len() < max {
+            let next = self.recv.data().now_or_never();
+            match next {
+                Some(Some(Ok(chunk))) => {
+                    self.account(chunk.len())?;
+                    let _ = self.recv.flow_control().release_capacity(chunk.len());
+                    out.extend_from_slice(&chunk);
+                }
+                Some(None) => {
+                    self.done = true;
+                    break;
+                }
+                Some(Some(Err(e))) => {
+                    self.done = true;
+                    self.conn_ok = false;
+                    return Err(Http2Error::from(e));
+                }
+                None => break,
             }
         }
+
+        Ok(Some(out.freeze()))
+    }
+
+    fn account(&mut self, len: usize) -> Result<(), Http2Error> {
+        if let Some(max) = self.max_bytes {
+            if self.total + len as u64 > max {
+                self.done = true;
+                self.conn_ok = false;
+                return Err(Http2Error::ResponseTooLarge);
+            }
+        }
+        self.total += len as u64;
+        Ok(())
     }
 
     /// True while the underlying connection can still be reused.
