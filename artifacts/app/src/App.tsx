@@ -5800,9 +5800,11 @@ function BrowserApp({
   }
   function handleReload() {
     if (!iframeRef.current) return;
-    // Do one deliberate navigation. Clearing src first caused proxied sites
-    // (especially YouTube) to bootstrap multiple times before the real page.
-    iframeRef.current.src = iframeRef.current.src;
+    // Force a fresh fetch by appending a timestamp; clearing src first
+    // caused proxied sites (especially YouTube) to bootstrap multiple times
+    // before the real page loaded.
+    const ts = Date.now();
+    iframeRef.current.src = `${iframeRef.current.src}&ts=${ts}`;
     updateTab(activeTabId, { loading: true });
   }
   function handleNewTab() { setSplit(null); const tab = makeTab(); setTabs(prev => [...prev, tab]); setActiveTabId(tab.id); }
