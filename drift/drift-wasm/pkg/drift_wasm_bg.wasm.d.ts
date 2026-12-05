@@ -25,6 +25,7 @@ export const libcurl_set_moonbeam_relay: (a: number, b: any) => [number, number]
 export const libcurl_set_websocket: (a: number, b: number, c: number) => void;
 export const libcurl_transport: (a: number) => any;
 export const libcurl_version: (a: number) => any;
+export const libcurl_warm_mux: (a: number) => any;
 export const libcurlwebsocket_addEventListener: (a: number, b: number, c: number, d: any) => void;
 export const libcurlwebsocket_close: (a: number, b: number, c: number, d: number) => void;
 export const libcurlwebsocket_new: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -62,7 +63,7 @@ export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___js_s
 export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true_: (a: number, b: number, c: any) => void;
 export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true__2: (a: number, b: number, c: any) => void;
 export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true__3: (a: number, b: number, c: any) => void;
-export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___web_sys_57001f9e26454bb0___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
+export const wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___web_sys_561802c179f6cbfd___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_exn_store: (a: number) => void;

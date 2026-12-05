@@ -79,6 +79,21 @@ export class LibCurl {
      */
     set_websocket(url: string): void;
     /**
+     * Open the Wisp connection and complete its handshake now, instead of on
+     * the first proxied request.
+     *
+     * The transport is selected (and any wisp URL fallback happens) before
+     * the user navigates, so the first page load skips the WebSocket +
+     * handshake round trip. Also makes a dead wisp endpoint fail transport
+     * selection instead of the first request.
+     *
+     * # Errors
+     *
+     * Returns the underlying connect/handshake error if the endpoint is
+     * unreachable.
+     */
+    warm_mux(): Promise<void>;
+    /**
      * `HTTPSession` getter. Returns a JS constructor function bound to
      * this LibCurl instance via the thread-local latch below.
      */
@@ -270,6 +285,7 @@ export interface InitOutput {
     readonly libcurl_set_websocket: (a: number, b: number, c: number) => void;
     readonly libcurl_transport: (a: number) => any;
     readonly libcurl_version: (a: number) => any;
+    readonly libcurl_warm_mux: (a: number) => any;
     readonly libcurlwebsocket_addEventListener: (a: number, b: number, c: number, d: any) => void;
     readonly libcurlwebsocket_close: (a: number, b: number, c: number, d: number) => void;
     readonly libcurlwebsocket_new: (a: number, b: number, c: number, d: number) => [number, number, number];
@@ -307,7 +323,7 @@ export interface InitOutput {
     readonly wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true_: (a: number, b: number, c: any) => void;
     readonly wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true__2: (a: number, b: number, c: any) => void;
     readonly wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___wasm_bindgen_3ba650b14aa59c48___JsValue______true__3: (a: number, b: number, c: any) => void;
-    readonly wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___web_sys_57001f9e26454bb0___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
+    readonly wasm_bindgen_3ba650b14aa59c48___convert__closures_____invoke___web_sys_561802c179f6cbfd___features__gen_MessageEvent__MessageEvent______true_: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;
