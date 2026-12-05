@@ -107,7 +107,7 @@ function toReadable(body, signal) {
           if (typeof body.cancel === "function") body.cancel();
         },
       },
-      { highWaterMark: 0 }
+      { highWaterMark: 4 }
     );
   }
   return null;

@@ -35,10 +35,11 @@
       ).split(",");
 
       const wisp =
+        params.get("wisp") ||
         (location.protocol === "https:" ? "wss:" : "ws:") +
-        "//" +
-        location.host +
-        "/api/wisp/";
+          "//" +
+          location.host +
+          "/api/wisp/";
 
       const logEl = document.getElementById("log");
       const log = (line) => {
@@ -98,6 +99,8 @@
         return Array.isArray(value) ? value.join(", ") : String(value);
       };
 
+      const pauseMs = Number(params.get("pause") || 0);
+
       async function once(t, url) {
         const start = performance.now();
         const resp = await t.request(new URL(url), "GET", undefined, {}, null);
@@ -105,27 +108,40 @@
         let bytes = 0;
         let chunks = 0;
         let maxChunk = 0;
+        let bodyMs = 0;
+        let readMs = 0;
         if (resp.body) {
+          if (pauseMs > 0) {
+            await new Promise((r) => setTimeout(r, pauseMs));
+          }
+          const bodyStart = performance.now();
           if (typeof resp.body.getReader === "function") {
             const reader = resp.body.getReader();
             for (;;) {
+              const t0 = performance.now();
               const { done, value } = await reader.read();
+              readMs += performance.now() - t0;
               if (done) break;
               chunks++;
               bytes += value.byteLength;
               if (value.byteLength > maxChunk) maxChunk = value.byteLength;
             }
           } else {
+            const t0 = performance.now();
             const buf = await new Response(resp.body).arrayBuffer();
+            readMs += performance.now() - t0;
             bytes = buf.byteLength;
             chunks = 1;
             maxChunk = bytes;
           }
+          bodyMs = performance.now() - bodyStart;
         }
         return {
           status: resp.status,
           head,
           total: performance.now() - start,
+          bodyMs,
+          readMs,
           bytes,
           chunks,
           maxChunk,
@@ -162,6 +178,8 @@
             n: samples.length,
             head: median(samples.map((s) => s.head)),
             total: median(samples.map((s) => s.total)),
+            bodyMs: median(samples.map((s) => s.bodyMs)),
+            readMs: median(samples.map((s) => s.readMs)),
             bytes: last ? last.bytes : 0,
             status: last ? last.status : 0,
             chunks: last ? last.chunks : 0,
@@ -206,6 +224,7 @@
           for (const row of res.rows) {
             log(
               `  ${row.url}  head=${row.head.toFixed(1)}ms total=${row.total.toFixed(1)}ms ` +
+                `body=${row.bodyMs.toFixed(1)}ms read=${row.readMs.toFixed(1)}ms ` +
                 `bytes=${row.bytes} status=${row.status} n=${row.n} ` +
                 `enc=${row.enc} clen=${row.clen} chunks=${row.chunks} max=${row.maxChunk}`
             );

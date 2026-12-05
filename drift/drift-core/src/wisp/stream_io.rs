@@ -180,8 +180,29 @@ impl AsyncRead for WispStreamIo {
                     let chunk = b.split_to(take);
                     buf.put_slice(&chunk);
                     me.read_leftover = b;
-                } else {
-                    buf.put_slice(&bytes);
+                    return Poll::Ready(Ok(()));
+                }
+                buf.put_slice(&bytes);
+
+                // Coalesce Wisp packets that have already arrived into this
+                // one read. `try_recv` never waits, so latency is unchanged;
+                // it just saves an async wakeup per queued packet on large
+                // downloads.
+                while buf.has_remaining() {
+                    match me.inbound_rx.try_recv() {
+                        Ok(next) if !next.is_empty() => {
+                            let n = std::cmp::min(next.len(), buf.remaining());
+                            if n < next.len() {
+                                let mut b = next;
+                                let chunk = b.split_to(n);
+                                buf.put_slice(&chunk);
+                                me.read_leftover = b;
+                                break;
+                            }
+                            buf.put_slice(&next);
+                        }
+                        _ => break,
+                    }
                 }
                 Poll::Ready(Ok(()))
             }

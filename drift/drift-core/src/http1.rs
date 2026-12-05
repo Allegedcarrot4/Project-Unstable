@@ -10,6 +10,11 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+/// Largest body chunk handed to the JS layer per pull. Wisp DATA packets are
+/// TCP-read sized (commonly 16 KiB), so a bigger buffer lets one pull collect
+/// several queued packets instead of one round trip per packet.
+const MAX_BODY_CHUNK: usize = 64 * 1024;
+
 /// HTTP/1.1 errors returned from `send_request`.
 #[derive(Debug, Error)]
 pub enum Http1Error {
@@ -83,7 +88,7 @@ where
 
     let reusable = body.reusable();
     let mut out = Vec::new();
-    while let Some(chunk) = body.next_chunk(32 * 1024).await? {
+    while let Some(chunk) = body.next_chunk(MAX_BODY_CHUNK).await? {
         out.extend_from_slice(&chunk);
     }
 
@@ -206,8 +211,8 @@ enum ChunkState {
     Trailers,
 }
 
-/// Pull-based response body reader. Yields at most one `read` worth of bytes
-/// per call (capped at 32 KiB) so the caller can stream it onward without
+/// Pull-based response body reader. Yields at most one read worth of bytes
+/// per call (capped at 64 KiB) so the caller can stream it onward without
 /// buffering the whole response.
 pub struct BodyReader<S> {
     stream: S,
@@ -254,8 +259,8 @@ impl<S: AsyncRead + Unpin> BodyReader<S> {
     }
 
     async fn fill(&mut self, want: usize) -> Result<usize, Http1Error> {
-        let want = want.clamp(1, 32 * 1024);
-        let mut tmp = [0u8; 32 * 1024];
+        let want = want.clamp(1, MAX_BODY_CHUNK);
+        let mut tmp = [0u8; MAX_BODY_CHUNK];
         let n = self.stream.read(&mut tmp[..want]).await?;
         if n > 0 {
             self.buf.extend_from_slice(&tmp[..n]);
@@ -288,7 +293,7 @@ impl<S: AsyncRead + Unpin> BodyReader<S> {
         if self.done {
             return Ok(None);
         }
-        let max = max.clamp(1, 32 * 1024);
+        let max = max.clamp(1, MAX_BODY_CHUNK);
 
         loop {
             match self.mode {
@@ -369,7 +374,7 @@ impl<S: AsyncRead + Unpin> BodyReader<S> {
                             };
                             break;
                         }
-                        if self.fill(32 * 1024).await? == 0 {
+                        if self.fill(MAX_BODY_CHUNK).await? == 0 {
                             return Err(Http1Error::Chunked("EOF before size line".into()));
                         }
                     }
