@@ -35,25 +35,32 @@ pub fn build_client_config(opts: &TlsOptions) -> Result<Arc<ClientConfig>> {
         )));
     }
 
-    let mut config = ClientConfig::builder_with_protocol_versions(&versions)
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-
     // Browsers expose no AES acceleration to WebAssembly, so AES-GCM is
     // several times slower than ChaCha20-Poly1305 there. Offer ChaCha20 for
     // TLS 1.3 (dropping the AES suites, which servers otherwise prefer) and
     // keep the TLS 1.2 AES suites so older servers still negotiate.
     #[cfg(target_arch = "wasm32")]
-    {
+    let mut config = {
         use rustls::crypto::ring::cipher_suite as cs;
-        config.cipher_suites = vec![
+        let mut provider = rustls::crypto::ring::default_provider();
+        provider.cipher_suites = vec![
             cs::TLS13_CHACHA20_POLY1305_SHA256,
-            cs::TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-            cs::TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-            cs::TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-            cs::TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            cs::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+            cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         ];
-    }
+        ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&versions)
+            .map_err(|e| Error::Config(format!("TLS versions: {e}")))?
+            .with_root_certificates(root_store)
+            .with_no_client_auth()
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut config = ClientConfig::builder_with_protocol_versions(&versions)
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
 
     if !opts.alpn.is_empty() {
         config.alpn_protocols = opts.alpn.iter().map(|s| s.as_bytes().to_vec()).collect();

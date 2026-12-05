@@ -188,7 +188,7 @@ impl AsyncRead for WispStreamIo {
                 // one read. `try_recv` never waits, so latency is unchanged;
                 // it just saves an async wakeup per queued packet on large
                 // downloads.
-                while buf.has_remaining() {
+                while buf.remaining() > 0 {
                     match me.inbound_rx.try_recv() {
                         Ok(next) if !next.is_empty() => {
                             let n = std::cmp::min(next.len(), buf.remaining());
