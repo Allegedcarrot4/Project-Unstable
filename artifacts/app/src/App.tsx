@@ -4,7 +4,7 @@ import { motion, AnimatePresence, useMotionValue, useSpring, useVelocity, useTra
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
-import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Brain, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Play, Pause, SkipBack, SkipForward, Music, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, MemoryStick } from "lucide-react";
+import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Brain, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Play, Pause, SkipBack, SkipForward, Music, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick } from "lucide-react";
 
 import { ErrorScreen } from "./components/ErrorScreen";
 import { DownloadIndicator } from "./components/DownloadIndicator";
@@ -35,6 +35,7 @@ import {
   decodeProxyUrl as _decodeProxyUrl,
   hostnameFromTabUrl as _hostnameFromTabUrl,
   getDomainFromProxyUrl as _getDomainFromProxyUrl,
+  isProxyPath as _isProxyPath,
   barePathForNum as _barePathForNum,
   normalizeUrl as _normalizeUrl,
   encodeProxyUrlAdvanced,
@@ -63,7 +64,7 @@ declare global {
   }
 }
 
-// â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 type CloakId = "none" | "google-drive" | "schoology" | "classlink" | "google-classroom";
 
@@ -242,7 +243,7 @@ interface Tab {
   lastProxyUrl?: string;
   /**
    * Live URL reported by the proxied page (redirects, SPA navigation). Used for
-   * the address bar, title and favicon only â€” `url` stays the iframe src so a
+   * the address bar, title and favicon only — `url` stays the iframe src so a
    * redirect never re-mounts the frame.
    */
   currentUrl?: string;
@@ -273,7 +274,7 @@ interface AppAuthContext {
   banReason: string | null;
 }
 
-// â”€â”€â”€ Constants â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Constants ────────────────────────────────────────────────────────────────
 
 const ACCOUNT_BOOT_TIMEOUT_MS = 4000;
 const UV_PREFIX = "/service/";
@@ -375,7 +376,7 @@ const DEFAULT_SHORTCUTS: Shortcut[] = [
   { id: "vscode", name: "VS Code", url: "https://vscode.dev", favicon: faviconUrl("vscode.dev") },
 ];
 
-// â”€â”€â”€ Utilities â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Utilities ────────────────────────────────────────────────────────────────
 
 function faviconUrl(domain: string) { return _faviconUrl(domain); }
 function extractDomain(url: string) { return _extractDomain(url); }
@@ -534,6 +535,10 @@ function getDomainFromProxyUrl(url: string): string {
   return _getDomainFromProxyUrl(url, scrController);
 }
 
+function isProxyPath(path: string): boolean {
+  return _isProxyPath(path);
+}
+
 function barePathForNum(n: number): string {
   return _barePathForNum(n);
 }
@@ -561,7 +566,7 @@ function migrateCtrlShortcuts(shortcuts: KeyShortcuts): KeyShortcuts {
   return copy as unknown as KeyShortcuts;
 }
 
-// â”€â”€â”€ Settings persistence â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Settings persistence ──────────────────────────────────────────────────────
 
 function loadSettings(): Settings {
   try {
@@ -653,7 +658,7 @@ function saveTabs(t: Tab[], activeId?: string) {
   localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: t, activeId }));
 }
 
-// â”€â”€â”€ Session restore â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Session restore ─────────────────────────────────────────────────────────
 // Restored proxy pages are kept aside as a pending payload instead of being
 // parked in the tab list: the tabs themselves open as plain new tabs (exactly
 // like a fresh launch), and the bottom-right prompt either puts the pages back
@@ -699,7 +704,7 @@ function loadPendingRestore(initial: { tabs: Tab[] }): PendingRestore[] {
     }));
 }
 
-// â”€â”€â”€ Cloak â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Cloak ────────────────────────────────────────────────────────────────────
 
 function applyCloak(id: CloakId) {
   const preset = CLOAK_PRESETS[id];
@@ -748,7 +753,7 @@ function openCloakPopup(decoyUrl: string = "https://www.google.com") {
   return win;
 }
 
-// â”€â”€â”€ Tab factory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Tab factory ─────────────────────────────────────────────────────────────
 
 function makeTab(url = "", incognito = false): Tab {
   let title = "New Tab", favicon = "";
@@ -761,7 +766,7 @@ function makeTab(url = "", incognito = false): Tab {
   return { id: Math.random().toString(36).slice(2), title, url, favicon, history: url ? [url] : [], historyIndex: url ? 0 : -1, loading: false, muted: false, incognito, currentUrl: url };
 }
 
-// â”€â”€â”€ Proxy state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Proxy state ──────────────────────────────────────────────────────────────
 
 type EngineStatus = "pending" | "ready" | "error";
 
@@ -836,9 +841,9 @@ function emitStatus(patch: Partial<ProxyState>) {
   statusListeners.forEach(l => l(currentStatus));
 }
 
-// â”€â”€â”€ Transport selection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Transport selection ─────────────────────────────────────────────────────
 // Bare-mux owns the plumbing; this decides which client it should load.
-// Fastest first: Drift (Rust/WASM) â†’ Wisp (libcurl) â†’ Wisp relay â†’ Epoxy â†’
+// Fastest first: Drift (Rust/WASM) → Wisp (libcurl) → Wisp relay → Epoxy →
 // Bare (plain HTTP). Only "auto" may move down that list; an explicit pick is
 // applied on its own so the proxy never runs over a transport Settings did not
 // ask for.
@@ -1005,7 +1010,7 @@ async function selectTransport(mode: TransportMode, ctx: TransportContext): Prom
       failures.push(`${step}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  throw new Error(`No transport available â€” ${failures.join("; ")}`);
+  throw new Error(`No transport available — ${failures.join("; ")}`);
 }
 
 async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wispServer = "", codecType: CodecType = "xor", wispRelayUrl = "", useEncryption = false, settings?: Settings): Promise<void> {
@@ -1040,7 +1045,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
           if (installing.state === "installed") activateWaitingWorker();
         });
       });
-      void swReg.update().catch(() => { /* offline or blocked â€” keep the current worker */ });
+      void swReg.update().catch(() => { /* offline or blocked — keep the current worker */ });
       await navigator.serviceWorker.ready;
       swRegistered = true;
     }
@@ -1128,7 +1133,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       reg.addEventListener("updatefound", () => activateWorker(reg.installing));
 
       // Do not report Scramjet as ready until the worker actually controls
-      // /ham/. A tab opened during registration would otherwise load /ham/â€¦
+      // /ham/. A tab opened during registration would otherwise load /ham/…
       // from the network (404/SPA HTML) instead of through Scramjet.
       if (!reg.active) {
         await new Promise<void>((resolve) => {
@@ -1150,7 +1155,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
           setTimeout(finish, 6000);
         });
       }
-      void reg.update().catch(() => { /* offline or blocked â€” keep the current worker */ });
+      void reg.update().catch(() => { /* offline or blocked — keep the current worker */ });
     } catch { /* scope might already be claimed */ }
     // Scramjet keeps its own copy of the codec/transport config (IndexedDB +
     // its service worker). Push what Settings holds so a change applies now
@@ -1163,15 +1168,15 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
 
   // cdn-gateway.svg renders this build behind a file CDN: there is no backend
   // or Wisp endpoint on that origin, so every transport attempt here would
-  // fail ("Failed to fetch dynamically imported module: â€¦/api/baremod/â€¦")
-  // and push the app into its error screen. Skip transport setup entirely â€”
+  // fail ("Failed to fetch dynamically imported module: …/api/baremod/…")
+  // and push the app into its error screen. Skip transport setup entirely —
   // the gateway shows a "Forbidden" screen when the proxy is actually used.
   if ((window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath) {
     emitStatus({ phase: "ready", transport: "cdn", bare: bareNum });
     return;
   }
 
-  // â”€â”€â”€ Transport â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Transport ─────────────────────────────────────────────────────────────
   // The setting is authoritative: only "auto" may pick a different transport.
   try {
     const transport = await selectTransport(mode, {
@@ -1232,9 +1237,9 @@ function useDeploymentMode(): "detecting" | DeploymentMode {
   return mode;
 }
 
-// â”€â”€â”€ Magic Cursor â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Magic Cursor ─────────────────────────────────────────────────────────────
 
-// â”€â”€â”€ Floating music controller â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Floating music controller ────────────────────────────────────────────────
 // Pops up when inject.js reports audio playing in any tab. Can be dismissed
 // (dismissal persists in localStorage) and reopened via the small pill button.
 
@@ -1453,17 +1458,17 @@ function MagicCursor({ suppressed }: { suppressed?: boolean }) {
   );
 }
 
-// â”€â”€â”€ StatusBar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── StatusBar ────────────────────────────────────────────────────────────────
 
 function ConnectionStatusSummary({ transportMode, wispServer, wispRelayUrl, transportEncryption, settings }: { transportMode: TransportMode; wispServer: string; wispRelayUrl: string; transportEncryption: boolean; settings: Settings }) {
   const s = useProxyStatus();
   const green = "rgba(80,200,120,0.9)", red = "rgba(220,80,80,0.9)", amber = "rgba(200,170,80,0.85)", gray = "rgba(255,255,255,0.3)";
-  const phaseLabel = s.phase === "idle" ? "Initializingâ€¦"
-    : s.phase === "loading" ? "Starting proxyâ€¦"
-      : s.switching ? `Switching ws${s.bare}â€¦`
+  const phaseLabel = s.phase === "idle" ? "Initializing…"
+    : s.phase === "loading" ? "Starting proxy…"
+      : s.switching ? `Switching ws${s.bare}…`
         : s.phase === "ready" ? (s.transport === "cdn" ? "CDN (no proxy)" : s.transport === "libcurl" ? "Libcurl + Wisp" : s.transport === "drift" ? "Drift (Rust WASM)" : `Bare ws${s.bare}`)
           : s.phase === "error" ? `Error: ${s.message?.slice(0, 60)}`
-            : "â€¦";
+            : "…";
   const phaseColor = s.phase === "ready" ? green : s.phase === "error" ? red : amber;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem", fontSize: "0.68rem", color: "var(--t-text-muted)" }}>
@@ -1493,7 +1498,7 @@ function ConnectionStatusSummary({ transportMode, wispServer, wispRelayUrl, tran
 
 function EngineBadge({ label, status }: { label: string; status: EngineStatus }) {
   const color = status === "ready" ? "rgba(80,200,120,0.9)" : status === "error" ? "rgba(220,80,80,0.9)" : "rgba(255,255,255,0.2)";
-  const dot = status === "ready" ? "â—" : status === "error" ? "â—" : "â—‹";
+  const dot = status === "ready" ? "●" : status === "error" ? "●" : "○";
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: "0.2rem", fontSize: "0.55rem", letterSpacing: "0.05em", color, textShadow: "0 1px 4px rgba(0,0,0,0.9)", fontFamily: "'Space Grotesk', sans-serif" }}>
       <span style={{ fontSize: "0.45rem" }}>{dot}</span>{label}
@@ -1508,12 +1513,12 @@ function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServe
   const isReady = s.phase === "ready";
   const isError = s.phase === "error";
 
-  const phaseLabel = s.phase === "idle" ? "initializingâ€¦"
-    : s.phase === "loading" ? "starting proxyâ€¦"
-      : s.switching ? `switching ws${s.bare}â€¦`
+  const phaseLabel = s.phase === "idle" ? "initializing…"
+    : s.phase === "loading" ? "starting proxy…"
+      : s.switching ? `switching ws${s.bare}…`
         : isReady ? (s.transport === "cdn" ? "cdn (no proxy)" : s.transport === "libcurl" ? "libcurl+wisp" : s.transport === "drift" ? "drift" : `bare ws${s.bare}`)
           : isError ? `err: ${s.message.slice(0, 40)}`
-            : "â€¦";
+            : "…";
   const phaseColor = isReady ? green : isError ? red : amber;
 
   return (
@@ -1522,13 +1527,13 @@ function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServe
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 12 }} transition={{ type: "spring", stiffness: 300, damping: 25 }}
       style={{ position: "fixed", bottom: 10, left: leftOffset, zIndex: 9999, display: "flex", alignItems: "center", gap: "0.55rem", fontFamily: "'Space Grotesk', sans-serif", pointerEvents: "none" }}>
       <EngineBadge label="uv" status={s.uv} />
-      <span style={{ color: "rgba(255,255,255,0.1)", fontSize: "0.45rem" }}>â”‚</span>
+      <span aria-hidden="true" style={{ width: 1, height: 10, background: "rgba(255,255,255,0.1)", flexShrink: 0 }} />
       <EngineBadge label="scr" status={s.scramjet} />
-      <span style={{ color: "rgba(255,255,255,0.1)", fontSize: "0.45rem" }}>â”‚</span>
+      <span aria-hidden="true" style={{ width: 1, height: 10, background: "rgba(255,255,255,0.1)", flexShrink: 0 }} />
       <span style={{ fontSize: "0.55rem", letterSpacing: "0.05em", color: phaseColor, textShadow: "0 1px 6px rgba(0,0,0,0.9)", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{phaseLabel}</span>
       {s.transport === "bare" && (
         <>
-          <span style={{ color: "rgba(255,255,255,0.1)", fontSize: "0.45rem" }}>â”‚</span>
+          <span aria-hidden="true" style={{ width: 1, height: 10, background: "rgba(255,255,255,0.1)", flexShrink: 0 }} />
           <span style={{ display: "flex", gap: "0.2rem", pointerEvents: "all" }}>
             {[1, 2, 3, 4, 5].map(n => (
               <button key={n} onClick={() => switchBare(n, transportMode, wispServer, wispRelayUrl, transportEncryption, settings)} title={`Switch to bare server ${n}`} style={{
@@ -1776,7 +1781,7 @@ function AccountAuthScreen({
             disabled={loading}
             style={{ width: "100%", background: loading ? "#555" : "#e8e8e8", color: loading ? "#aaa" : "#0d0d0d", border: "none", padding: "0.875rem 1rem", fontSize: "0.68rem", fontFamily: "'Space Grotesk', sans-serif", fontWeight: 600, letterSpacing: "0.2em", textTransform: "uppercase", cursor: loading ? "not-allowed" : "pointer", borderRadius: "10px", transition: "background 0.15s" }}
           >
-            {loading ? "workingâ€¦" : mode === "signin" ? "enter account" : "create account"}
+            {loading ? "working…" : mode === "signin" ? "enter account" : "create account"}
           </motion.button>
         </form>
       </motion.div>
@@ -1784,7 +1789,7 @@ function AccountAuthScreen({
   );
 }
 
-// â”€â”€â”€ Credits page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Credits page ─────────────────────────────────────────────────────────────
 
 function CreditsPage() {
   const items = [
@@ -1804,7 +1809,7 @@ function CreditsPage() {
       animate={{ opacity: 1, y: 0 }}
       style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif", gap: "2rem" }}
     >
-      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", margin: 0 }}>unstable â€” credits</p>
+      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", margin: 0 }}>unstable — credits</p>
       <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem", width: "100%", maxWidth: "320px", padding: "0 2rem" }}>
         {items.map(([name, desc]) => (
           <motion.div
@@ -1819,14 +1824,14 @@ function CreditsPage() {
         ))}
       </div>
       <p style={{ maxWidth: 440, padding: "0 2rem", fontSize: "0.6rem", color: "rgba(255,255,255,0.24)", lineHeight: 1.6, margin: 0, textAlign: "center" }}>
-        Third-party libraries, engines, typefaces and assets remain the property of their respective owners and are used under their own licenses. The Unstable name, interface and original code are Â© 2026 Allegedcarrot4. Viewing the source is permitted; copying Unstable's own code is not, except for third-party and open-source components.
+        Third-party libraries, engines, typefaces and assets remain the property of their respective owners and are used under their own licenses. The Unstable name, interface and original code are © 2026 Allegedcarrot4. Viewing the source is permitted; copying Unstable's own code is not, except for third-party and open-source components.
       </p>
       <p style={{ fontSize: "0.58rem", color: "rgba(255,255,255,0.15)", letterSpacing: "0.06em", margin: 0 }}>type unstable://credits in the url bar</p>
     </motion.div>
   );
 }
 
-// â”€â”€â”€ Terms of Service page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Terms of Service page ────────────────────────────────────────────────────
 
 function ToSPage() {
   return (
@@ -1835,7 +1840,7 @@ function ToSPage() {
       animate={{ opacity: 1 }}
       style={{ height: "100%", overflowY: "auto", background: "#0d0d0d", fontFamily: "'Space Grotesk', sans-serif", padding: "2.5rem 2rem", maxWidth: 560, margin: "0 auto", scrollbarWidth: "thin", scrollbarColor: "#333 #111" }}
     >
-      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", marginTop: 0, marginBottom: "2rem" }}>unstable â€” terms of service</p>
+      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", marginTop: 0, marginBottom: "2rem" }}>unstable — terms of service</p>
       {[
         ["Service Overview", "Unstable is a browser-style web proxy that loads third-party sites through Scramjet, Ultraviolet and Bare/Wisp transports. It also includes optional accounts, AI chat, group chat, games, and customization. The service is provided as-is, with no guarantee of uptime, availability, or fitness for a particular purpose."],
         ["Eligibility and Accounts", "Accounts are optional and handled by Supabase Auth. You are responsible for keeping your credentials secure and for all activity under your account. Device registration and ban enforcement may be used to protect the service from abuse."],
@@ -1864,7 +1869,7 @@ function ToSPage() {
   );
 }
 
-// â”€â”€â”€ Privacy policy page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Privacy policy page ──────────────────────────────────────────────────────
 
 function PrivacyPage() {
   return (
@@ -1874,7 +1879,7 @@ function PrivacyPage() {
       style={{ height: "100%", overflowY: "auto", background: "#0d0d0d", fontFamily: "'Space Grotesk', sans-serif", padding: "2.5rem 2rem", maxWidth: 560, margin: "0 auto", scrollbarWidth: "thin", scrollbarColor: "#333 #111" }}
     >
       <div id="pp-scroll" style={{ height: "100%", overflowY: "auto" }}>
-      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", marginTop: 0, marginBottom: "2rem" }}>unstable â€” privacy policy</p>
+      <p style={{ fontSize: "0.65rem", letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", marginTop: 0, marginBottom: "2rem" }}>unstable — privacy policy</p>
       {[
         ["Data We Collect", "Account records (username, email and auth identifiers), AI conversation history, chat messages, and device/security records are stored in Supabase. Local preferences such as theme, shortcuts, settings and wallpaper are stored in your browser."],
         ["Account and Authentication", "Authentication is handled by Supabase Auth. Unstable does not store your password in its own code or database. Server-side secrets and API keys must remain outside public repositories."],
@@ -1904,7 +1909,7 @@ function PrivacyPage() {
   );
 }
 
-// â”€â”€â”€ Settings page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Settings page ────────────────────────────────────────────────────────────
 
 const SETTINGS_INPUT_BASE: React.CSSProperties = {
   background: "none", border: "1px solid #222", borderRadius: "10px",
@@ -2124,7 +2129,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         </div>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.85rem", marginTop: "1.5rem" }}>pinned tabs</p>
         <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Choose where pinned tabs appear. Right-click any tab and choose â€œPin tabâ€.
+          Choose where pinned tabs appear. Right-click any tab and choose “Pin tab”.
         </p>
         <div style={{ display: "flex", gap: "0.5rem" }}>
           {[{ id: true, label: "Sidebar" }, { id: false, label: "Tab bar only" }].map(opt => (
@@ -2151,7 +2156,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.85rem", marginTop: 0 }}>sidebar sites</p>
         <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Pin websites to the sidebar. Spotify is included by default â€” remove it or add more below. Sites open through the proxy inside Unstable.
+          Pin websites to the sidebar. Spotify is included by default — remove it or add more below. Sites open through the proxy inside Unstable.
         </p>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", marginBottom: "1.1rem" }}>
@@ -2210,7 +2215,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
             value={customSiteUrl}
             onChange={e => { setCustomSiteUrl(e.target.value); setSiteError(""); }}
             onKeyDown={e => { if (e.key === "Enter") addCustomSite(); }}
-            placeholder="any website â€” e.g. example.com"
+            placeholder="any website — e.g. example.com"
             style={{ ...inputBase, flex: "1 1 220px" }}
           />
           <motion.button
@@ -2264,7 +2269,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       </div>
 
       <div id="settings-privacy">
-      {/* â”€â”€â”€ PRIVACY â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ─── PRIVACY ─────────────────────────────────────────────── */}
       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.5rem", marginTop: 0 }}>
         <span style={{ fontSize: "0.55rem", letterSpacing: "0.25em", textTransform: "uppercase", color: "rgba(255,255,255,0.15)" }}>privacy</span>
         <div style={{ flex: 1, height: "1px", background: "rgba(255,255,255,0.06)" }} />
@@ -2359,7 +2364,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       </div>
 
       <div id="settings-controls">
-      {/* â”€â”€â”€ CONTROLS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ─── CONTROLS ─────────────────────────────────────────────── */}
       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.5rem", marginTop: 0 }}>
         <span style={{ fontSize: "0.55rem", letterSpacing: "0.25em", textTransform: "uppercase", color: "rgba(255,255,255,0.15)" }}>controls</span>
         <div style={{ flex: 1, height: "1px", background: "rgba(255,255,255,0.06)" }} />
@@ -2375,7 +2380,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
               <motion.div key={key} whileHover={{ x: 2 }} style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.4rem 0", borderBottom: "1px solid #111" }}>
                 <span style={{ flex: 1, fontSize: "0.72rem", color: "rgba(255,255,255,0.5)" }}>{SHORTCUT_LABELS[key]}</span>
                 <span style={{ ...inputBase, minWidth: "80px", textAlign: "center", color: isRec ? "#e8e8e8" : "rgba(255,255,255,0.5)", borderColor: isRec ? "#555" : "#222", background: isRec ? "#161616" : "none" }}>
-                  {isRec ? "press keysâ€¦" : val}
+                  {isRec ? "press keys…" : val}
                 </span>
                 <motion.button
                   whileHover={{ scale: 1.05 }}
@@ -2756,7 +2761,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
   );
 }
 
-// â”€â”€â”€ Inline auth screen (shown inside AI/Chat pages when not signed in) â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Inline auth screen (shown inside AI/Chat pages when not signed in) ────────
 
 function InlineAuthScreen({
   onAuthenticated,
@@ -2788,7 +2793,7 @@ function InlineAuthScreen({
         transition={{ delay: 0.1, duration: 0.4 }}
         style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.6rem", marginBottom: "1.5rem", textAlign: "center" }}
       >
-        <p style={{ fontSize: "0.65rem", fontWeight: 500, letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", margin: 0 }}>unstable â€” {feature.toLowerCase()}</p>
+        <p style={{ fontSize: "0.65rem", fontWeight: 500, letterSpacing: "0.3em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", margin: 0 }}>unstable — {feature.toLowerCase()}</p>
         <p style={{ margin: 0, fontSize: "0.82rem", color: "rgba(255,255,255,0.5)", lineHeight: 1.6, maxWidth: 320 }}>
           Sign in or create an account to use {feature}.
         </p>
@@ -2798,7 +2803,7 @@ function InlineAuthScreen({
   );
 }
 
-// â”€â”€â”€ Sign-in dialog â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Sign-in dialog ───────────────────────────────────────────────────────────
 // AI/Chat/Profile requests from a signed-out session open this over whatever is
 // on screen instead of replacing the page with a full-screen auth view.
 
@@ -2827,7 +2832,7 @@ function AuthDialog({
   );
 }
 
-// â”€â”€â”€ AI page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── AI page ──────────────────────────────────────────────────────────────────
 
 function AIPage({ user, profile, onAuthenticated }: { user: User | null; profile: Profile | null; onAuthenticated: (payload: { session: Session; user: User; profile: Profile; authContext: AppAuthContext }) => void }) {
   if (!user || !profile) {
@@ -2840,7 +2845,7 @@ function AIPage({ user, profile, onAuthenticated }: { user: User | null; profile
 function AIPageInner({ user, profile }: { user: User; profile: Profile }) {
   return (
     <div style={{ height: "100%", minHeight: 0 }}>
-      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.35)", fontSize: "0.72rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading AIâ€¦</div>}>
+      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.35)", fontSize: "0.72rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading AI…</div>}>
         <AIChat user={{ id: user.id }} profile={{ username: profile.username }} />
       </Suspense>
     </div>
@@ -2872,7 +2877,7 @@ function ChatPageInner({ user, profile, chatTab, onChatTabChange }: {
 }) {
   return (
     <div style={{ height: "100%", minHeight: 0 }}>
-      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.35)", fontSize: "0.72rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading chatâ€¦</div>}>
+      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.35)", fontSize: "0.72rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading chat…</div>}>
         <ChatHub
           user={{ id: user.id }}
           profile={{ id: profile.id, username: profile.username, avatar_url: profile.avatar_url }}
@@ -2909,7 +2914,7 @@ function UnknownPage({ url, onNavigate }: { url: string; onNavigate: (url: strin
   );
 }
 
-// â”€â”€â”€ New tab page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── New tab page ─────────────────────────────────────────────────────────────
 
 function NewTabPage({ onNavigate, customShortcuts, setCustomShortcuts, wallpaper, searchEngine, showMs }: {
   onNavigate: (url: string) => void;
@@ -3195,7 +3200,7 @@ function NewTabPage({ onNavigate, customShortcuts, setCustomShortcuts, wallpaper
               </div>
               <span style={{ fontSize: "0.57rem", color: "var(--t-text-muted)", letterSpacing: "0.03em", maxWidth: "56px", textAlign: "center", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.name}</span>
             </motion.button>
-            <button onClick={e => { e.stopPropagation(); setMenuOpenId(menuOpenId === sc.id ? null : sc.id); }} className="sc-menu-btn" style={{ position: "absolute", top: 0, right: 0, background: "var(--t-bg-hover)", border: "none", color: "var(--t-text-muted)", borderRadius: "8px", width: 18, height: 18, fontSize: 11, cursor: "pointer", display: "none", alignItems: "center", justifyContent: "center", lineHeight: 1 }}>â‹®</button>
+            <button onClick={e => { e.stopPropagation(); setMenuOpenId(menuOpenId === sc.id ? null : sc.id); }} className="sc-menu-btn" style={{ position: "absolute", top: 0, right: 0, background: "var(--t-bg-hover)", border: "none", color: "var(--t-text-muted)", borderRadius: "8px", width: 18, height: 18, fontSize: 11, cursor: "pointer", display: "none", alignItems: "center", justifyContent: "center", lineHeight: 1 }}><EllipsisVertical size={11} /></button>
             <AnimatePresence>
               {menuOpenId === sc.id && (
                 <motion.div
@@ -3237,7 +3242,7 @@ function NewTabPage({ onNavigate, customShortcuts, setCustomShortcuts, wallpaper
                 style={{ display: "flex", lineHeight: 1 }}
                 animate={{ rotate: reduceMotion ? 0 : addHover ? 90 : 0 }}
                 transition={transition.spin}
-              >+</motion.span>
+              ><Plus size={15} /></motion.span>
             </div>
             <span style={{ fontSize: "0.57rem", color: "var(--t-text-muted)", letterSpacing: "0.03em" }}>add</span>
           </motion.button>
@@ -3298,7 +3303,7 @@ function WidgetBar({ config, showMs }: { config: WidgetConfig; showMs?: boolean 
       {config.enabled.includes("quote") && quote && (
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.15rem" }}>
           <p style={{ margin: "0.1rem 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", fontStyle: "italic", maxWidth: 400, textAlign: "center", letterSpacing: "0.01em", lineHeight: 1.4 }}>"{quote.text}"</p>
-          <p style={{ margin: 0, fontSize: "0.55rem", color: "var(--t-text-muted)", opacity: 0.7, textAlign: "center", letterSpacing: "0.02em" }}>â€” {quote.author}</p>
+          <p style={{ margin: 0, fontSize: "0.55rem", color: "var(--t-text-muted)", opacity: 0.7, textAlign: "center", letterSpacing: "0.02em" }}>— {quote.author}</p>
         </div>
       )}
     </motion.div>
@@ -3430,7 +3435,7 @@ function HistoryPage({ onNavigate }: { onNavigate: (url: string) => void }) {
       </div>
       <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem" }}>
         {loading ? (
-          <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>Loadingâ€¦</p>
+          <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>Loading…</p>
         ) : entries.length === 0 ? (
           <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>{search ? "No results" : "No history yet"}</p>
         ) : (
@@ -3496,7 +3501,7 @@ function BookmarksPage({ onNavigate }: { onNavigate: (url: string) => void }) {
       </div>
       <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem" }}>
         {loading ? (
-          <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>Loadingâ€¦</p>
+          <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>Loading…</p>
         ) : entries.length === 0 ? (
           <p style={{ textAlign: "center", marginTop: "3rem", color: "var(--t-text-muted)", fontSize: "0.7rem" }}>{search ? "No results" : "No bookmarks yet"}</p>
         ) : (
@@ -3560,7 +3565,7 @@ function DownloadsPage({ onNavigate }: { onNavigate: (url: string) => void }) {
         <h2 style={{ margin: 0, fontSize: "0.85rem", fontWeight: 600, color: "var(--t-text)", flex: 1, letterSpacing: "0.01em" }}>Downloads</h2>
         <input
           value={search} onChange={e => setSearch(e.target.value)}
-          placeholder="Search downloadsâ€¦"
+          placeholder="Search downloads…"
           style={{ background: "var(--t-bg-tertiary)", border: "1px solid var(--t-border-light)", borderRadius: "6px", padding: "0.3rem 0.6rem", fontSize: "0.65rem", color: "var(--t-text)", outline: "none", width: 160, fontFamily: "'Space Grotesk', sans-serif" }}
         />
         <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)}
@@ -3591,10 +3596,10 @@ function DownloadsPage({ onNavigate }: { onNavigate: (url: string) => void }) {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <p style={{ margin: 0, fontSize: "0.7rem", fontWeight: 500, color: "var(--t-text)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.filename}</p>
                   <p style={{ margin: "0.05rem 0 0", fontSize: "0.55rem", color: "var(--t-text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {d.state === "complete" && `${formatBytes(d.totalBytes)} Â· ${new Date(d.completedAt || d.startedAt).toLocaleDateString()}`}
+                    {d.state === "complete" && `${formatBytes(d.totalBytes)} · ${new Date(d.completedAt || d.startedAt).toLocaleDateString()}`}
                     {d.state === "error" && `Failed${d.errorMessage ? ": " + d.errorMessage : ""}`}
                     {d.state === "in-progress" && (
-                      <span>{d.totalBytes > 0 ? `${formatBytes(d.downloadedBytes)} / ${formatBytes(d.totalBytes)}` : formatBytes(d.downloadedBytes)}{d.speedBytesPerSec ? ` Â· ${formatSpeed(d.speedBytesPerSec)}` : ""}</span>
+                      <span>{d.totalBytes > 0 ? `${formatBytes(d.downloadedBytes)} / ${formatBytes(d.totalBytes)}` : formatBytes(d.downloadedBytes)}{d.speedBytesPerSec ? ` · ${formatSpeed(d.speedBytesPerSec)}` : ""}</span>
                     )}
                   </p>
                   {d.state === "in-progress" && d.totalBytes > 0 && (
@@ -3642,7 +3647,7 @@ function DownloadsPage({ onNavigate }: { onNavigate: (url: string) => void }) {
   );
 }
 
-// â”€â”€â”€ Split pane header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Split pane header ────────────────────────────────────────────────────────
 
 /** Height of the split pane header bar; the keep-alive stage lays tabs out to match. */
 const SPLIT_HEADER_H = 26;
@@ -3662,9 +3667,9 @@ function SplitHeader({ tab, onSwap, onClose, style }: { tab: Tab; onSwap: () => 
   );
 }
 
-// â”€â”€â”€ Browser tab â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Browser tab ──────────────────────────────────────────────────────────────
 
-// â”€â”€â”€ QrCodeCanvas â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── QrCodeCanvas ─────────────────────────────────────────────────────────────
 
 function QrCodeCanvas({ url, size = 160 }: { url: string; size?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -3756,7 +3761,7 @@ function makeFallbackPreview(title: string, url: string): HTMLCanvasElement {
   ctx.fillText(label.charAt(0).toUpperCase(), W / 2, 80);
   ctx.fillStyle = "rgba(255,255,255,0.4)";
   ctx.font = "500 11px 'Space Grotesk', system-ui, sans-serif";
-  ctx.fillText(label.length > 32 ? `${label.slice(0, 32)}â€¦` : label, W / 2, 126);
+  ctx.fillText(label.length > 32 ? `${label.slice(0, 32)}…` : label, W / 2, 126);
   return canvas;
 }
 
@@ -3783,7 +3788,7 @@ function hasOwnText(el: Element): boolean {
  *
  * A cross-document iframe cannot be screenshotted from the parent page
  * (Chromium refuses to draw one into a canvas), and DOM-cloning libraries
- * rasterise the entire tree â€” far too heavy to run while hovering. This walks
+ * rasterise the entire tree — far too heavy to run while hovering. This walks
  * the live document instead and paints a coarse block map: element backgrounds,
  * media placeholders and text runs, clipped to the viewport and scaled into the
  * card. It only reads layout that already exists, never clones anything, and
@@ -3874,13 +3879,13 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
   onRefresh?: () => void; onDuplicate?: () => void; onCloseRight?: () => void; onCloseOthers?: () => void; onSplit?: () => void; onToggleMute?: () => void; onTogglePin?: () => void; inSplit?: boolean;
   /** Captured screenshot of the tab's page, if one could be taken. */
   thumbnail?: HTMLCanvasElement;
-  /** Measures this tab's memory (MB) â€” the tab strip owns the iframes. */
+  /** Measures this tab's memory (MB) — the tab strip owns the iframes. */
   readMemory?: () => number | null;
   /** Asks the shell for a fresh preview screenshot when the card opens. */
   requestPreview?: () => void;
 }) {
-  const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loadingâ€¦") : "New Tab";
-  const label = rawLabel.length > 20 ? rawLabel.slice(0, 20) + "â€¦" : rawLabel;
+  const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loading…") : "New Tab";
+  const label = rawLabel.length > 20 ? rawLabel.slice(0, 20) + "…" : rawLabel;
   const [ctxOpen, setCtxOpen] = useState(false);
   const [ctxPos, setCtxPos] = useState({ x: 0, y: 0 });
   const ctxRef = useRef<HTMLDivElement>(null);
@@ -3894,7 +3899,7 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
   const CARD_W = 300;
 
   // The hover card sits above the context menu, so it must never be visible
-  // while the menu is open â€” otherwise it covers the menu items.
+  // while the menu is open — otherwise it covers the menu items.
   const ctxOpenRef = useRef(false);
 
   /** Always-available stand-in so the card shows a picture even with no capture. */
@@ -4002,10 +4007,10 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
       {tab.incognito && <EyeOff size={10} style={{ flexShrink: 0, opacity: 0.5 }} />}
       {tab.pinned && <Pin size={10} style={{ flexShrink: 0, opacity: 0.55 }} />}
       {tab.muted && <VolumeX size={11} style={{ flexShrink: 0, opacity: 0.55 }} />}
-      <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onClose(); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", fontSize: 13, lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
-        onMouseEnter={e => (e.target as HTMLButtonElement).style.color = "#e8e8e8"}
-        onMouseLeave={e => (e.target as HTMLButtonElement).style.color = "rgba(255,255,255,0.22)"}
-      >Ã—</motion.button>
+      <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onClose(); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
+        onMouseEnter={e => (e.currentTarget).style.color = "#e8e8e8"}
+        onMouseLeave={e => (e.currentTarget).style.color = "rgba(255,255,255,0.22)"}
+      ><X size={12} /></motion.button>
       <AnimatePresence>
         {ctxOpen && (
           <motion.div ref={ctxRef} initial={{ opacity: 0, scale: 0.95, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: -4 }} transition={{ type: "spring", stiffness: 400, damping: 25 }}
@@ -4026,7 +4031,7 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
   );
 }
 
-// â”€â”€â”€ Browser app â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Browser app ──────────────────────────────────────────────────────────────
 
 /** Renders a sidebar site's brand mark (real Spotify glyph) or its favicon. */
 function SidebarSiteIcon({ site, size = 18 }: { site: SidebarSite; size?: number }) {
@@ -4215,8 +4220,8 @@ function CollapsedSidebar({
           <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", width: "100%", display: "flex", flexDirection: "column", alignItems: expanded ? "stretch" : "center", padding: expanded ? "0 0.4rem" : 0 }}>
             {tabs.map(tab => {
               const active = tab.id === activeTabId;
-              const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loadingâ€¦") : "New Tab";
-              const label = rawLabel.length > 14 ? rawLabel.slice(0, 14) + "â€¦" : rawLabel;
+              const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loading…") : "New Tab";
+              const label = rawLabel.length > 14 ? rawLabel.slice(0, 14) + "…" : rawLabel;
               const s = expanded ? tabLinkBtn : iconBtn;
               return (
                 <motion.div
@@ -4238,16 +4243,16 @@ function CollapsedSidebar({
                     {tab.loading
                       ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: "linear" }} style={{ width: 12, height: 12, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "rgba(255,255,255,0.6)" }} />
                       : tab.favicon ? <img src={tab.favicon} alt="" width={18} height={18} style={{ borderRadius: "0", objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
-                        : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.3)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v8M8 12h8"/></svg>
+                        : <CirclePlus size={14} aria-hidden="true" style={{ color: "rgba(255,255,255,0.3)", flexShrink: 0 }} />
                     }
                   </div>
                   {expanded && (
                     <>
                       <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
-                      <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onTabClose(tab.id); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", fontSize: 12, lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
-                        onMouseEnter={e => (e.target as HTMLButtonElement).style.color = "#e8e8e8"}
-                        onMouseLeave={e => (e.target as HTMLButtonElement).style.color = "rgba(255,255,255,0.22)"}
-                      >Ã—</motion.button>
+                      <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onTabClose(tab.id); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
+                        onMouseEnter={e => (e.currentTarget).style.color = "#e8e8e8"}
+                        onMouseLeave={e => (e.currentTarget).style.color = "rgba(255,255,255,0.22)"}
+                      ><X size={11} /></motion.button>
                     </>
                   )}
                 </motion.div>
@@ -4438,7 +4443,7 @@ function CollapsedSidebar({
   );
 }
 
-// â”€â”€â”€ First-run welcome â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── First-run welcome ────────────────────────────────────────────────────────
 
 const WELCOME_KEY = "unstable_welcome_complete";
 
@@ -4588,9 +4593,9 @@ function WelcomeFlow({ open, user, onComplete, frontendOnly = false }: {
             }}
           >
             <div style={{ marginBottom: "1.7rem" }}>
-              <p style={{ ...welcomeLabel }}>{step === "welcome" ? "welcome" : `setup Â· ${setupStep + 1} of ${setupSteps.length}`}</p>
+              <p style={{ ...welcomeLabel }}>{step === "welcome" ? "welcome" : `setup · ${setupStep + 1} of ${setupSteps.length}`}</p>
               <p style={{ margin: "0.35rem 0 0", fontSize: "0.6rem", letterSpacing: "0.14em", textTransform: "uppercase", color: "rgba(255,255,255,0.28)" }}>
-                owner Â· Allegedcarrot4
+                owner · Allegedcarrot4
               </p>
             </div>
 
@@ -4601,8 +4606,8 @@ function WelcomeFlow({ open, user, onComplete, frontendOnly = false }: {
                 </h1>
                 <p style={{ margin: "0 0 0.6rem", fontSize: "0.86rem", color: "rgba(255,255,255,0.55)", lineHeight: 1.65 }}>
                   {frontendOnly
-                    ? "A private browser with a built-in proxy. Browse and play â€” all inside one window."
-                    : "A private browser with a built-in proxy. Browse, chat, and play â€” all inside one window."}
+                    ? "A private browser with a built-in proxy. Browse and play — all inside one window."
+                    : "A private browser with a built-in proxy. Browse, chat, and play — all inside one window."}
                 </p>
                 <p style={{ margin: "0 0 2rem", fontSize: "0.76rem", color: "rgba(255,255,255,0.32)", lineHeight: 1.6 }}>
                   Unstable is owned and maintained by{" "}
@@ -4725,8 +4730,8 @@ function BrowserApp({
   // renders the home UI instead of the 404 page while the address bar keeps
   // the CDN .svg URL. Normal deployments fall back to the real pathname.
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
-  const isProxyPath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
-  if (pathname !== "/" && !isProxyPath) {
+  const isProxyPagePath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
+  if (pathname !== "/" && !isProxyPagePath) {
     return <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}><NotFound /></Suspense>;
   }
   // Static frontend-only deployments have no backend, so account/AI/chat
@@ -4840,7 +4845,7 @@ function BrowserApp({
     };
     const iframe = iframeRefs.current[tab.id];
     if (iframe) return readHeap(iframe.contentWindow);
-    // Idle proxy tabs are unmounted, so there is no frame to measure â€” reporting
+    // Idle proxy tabs are unmounted, so there is no frame to measure — reporting
     // the app's own heap for them would be a lie.
     const internal = !tab.url || tab.url.startsWith("unstable://");
     return internal ? readHeap(window) : null;
@@ -4874,7 +4879,7 @@ function BrowserApp({
       const doc = iframe.contentDocument;
       if (!win || !doc) return;
       // `location.href` is absolute, but tab URLs and history entries are
-      // same-origin paths ("/ham/â€¦"). Strip our own origin so decodeProxyUrl
+      // same-origin paths ("/ham/…"). Strip our own origin so decodeProxyUrl
       // recognises the proxy prefix.
       const rawHref = win.location.href || "";
       liveHref = rawHref.startsWith(location.origin)
@@ -4888,6 +4893,10 @@ function BrowserApp({
       return;
     }
     if (!liveHref || liveHref === "about:blank") return;
+    // A proxied tab's document must stay under a proxy prefix. If a page's
+    // history.replaceState("/") ever lands on our own origin the frame reports
+    // "/" — never let that overwrite the tab URL or the address bar.
+    if (!isProxyPath(liveHref)) return;
     let domain = "";
     try { domain = new URL(decodeProxyUrl(liveHref)).hostname.replace(/^www\./i, "").toLowerCase(); } catch { /* ignore */ }
     const nextFavicon = liveIcon || (domain ? faviconUrl(domain) : "");
@@ -4924,7 +4933,7 @@ function BrowserApp({
   }, []);
 
   // Poll proxied iframes so redirects and client-side navigation are reflected
-  // even when inject.js is not present (non-HTML responses, older caches, â€¦).
+  // even when inject.js is not present (non-HTML responses, older caches, …).
   useEffect(() => {
     const id = window.setInterval(() => {
       for (const tabId of Object.keys(iframeRefs.current)) syncTabFromFrame(tabId);
@@ -4984,7 +4993,7 @@ function BrowserApp({
       return {
         ...t,
         url: p.url,
-        title: p.title || "Loadingâ€¦",
+        title: p.title || "Loading…",
         favicon: p.favicon,
         history: p.history,
         historyIndex: p.historyIndex,
@@ -4995,7 +5004,7 @@ function BrowserApp({
     setRestoreAccepted(false);
   }, [restoreAccepted, pendingRestore, proxyStatus.phase]);
 
-  // â”€â”€â”€ Proxied downloads â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Proxied downloads ─────────────────────────────────────────────────────
   // The bytes have to come from inside the proxied frame: only that frame's
   // service worker can resolve a proxy URL, so `fetch` from this window 404s on
   // /ham/ and /service/. The app registers the download, asks the frame to stream
@@ -5272,7 +5281,7 @@ function BrowserApp({
     return () => clearTimeout(t);
   }, [tabs, activeTabId]);
 
-  // â”€â”€â”€ Tab preview thumbnails â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Tab preview thumbnails ───────────────────────────────────────────────
   // Previews are built by `paintPagePreview`, our own block renderer, from the
   // tab's live iframe document (or its wrapper for internal pages). Nothing is
   // captured on a timer: a build happens when the hover card asks for one, on
@@ -5659,7 +5668,7 @@ function BrowserApp({
         const tab = tabs.find(tb => tb.id === tabId);
         if (tab?.url.startsWith("unstable://") && tab.lastProxyUrl) {
           const restored = tab.lastProxyUrl;
-          let title = "Loadingâ€¦";
+          let title = "Loading…";
           let favicon = "";
           try {
             const d = new URL(decodeProxyUrl(restored)).hostname;
@@ -5775,7 +5784,7 @@ function BrowserApp({
         ...tab,
         url: proxyUrl,
         currentUrl: proxyUrl,
-        title: domain || "Loadingâ€¦",
+        title: domain || "Loading…",
         favicon: domain ? faviconUrl(domain) : "",
         history: hist,
         historyIndex: hist.length - 1,
@@ -6221,7 +6230,7 @@ function BrowserApp({
                 : liveHrefRaw;
               const historyUrl = liveHref || tab.url;
               const favicon = tab.favicon || undefined;
-              if (title && historyUrl && !historyUrl.startsWith("unstable://") && !tab.incognito) {
+              if (title && historyUrl && isProxyPath(historyUrl) && !tab.incognito) {
                 const originalUrl = decodeProxyUrl(historyUrl);
                 addHistory(originalUrl || historyUrl, title, favicon).catch(() => {});
               }
@@ -6293,7 +6302,7 @@ function BrowserApp({
     );
   }, [settings, customShortcuts, user, profile, session, onAuthenticated, scrController, proxyStatus.phase, syncTabFromFrame, activeTabId]);
 
-  // â”€â”€â”€ Floating music controller wiring â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Floating music controller wiring ──────────────────────────────────────
   const activeMedia = useMemo(() => {
     const entries = Object.entries(mediaByTab);
     if (entries.length === 0) return null;
@@ -6406,8 +6415,8 @@ function BrowserApp({
                   return tabEls;
                 })()}
               </AnimatePresence>
-              <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleNewTab} style={{ background: "none", border: "none", borderLeft: "1px solid #1a1a1a", color: "rgba(255,255,255,0.28)", cursor: "pointer", padding: "0 0.85rem", fontSize: 18, lineHeight: 1, flexShrink: 0, transition: "color 0.1s" }}
-                onMouseEnter={e => (e.target as HTMLButtonElement).style.color = "#e8e8e8"} onMouseLeave={e => (e.target as HTMLButtonElement).style.color = "rgba(255,255,255,0.28)"} data-tooltip="New tab" aria-label="New tab">+</motion.button>
+              <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleNewTab} style={{ background: "none", border: "none", borderLeft: "1px solid #1a1a1a", color: "rgba(255,255,255,0.28)", cursor: "pointer", padding: "0 0.85rem", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, flexShrink: 0, transition: "color 0.1s" }}
+                onMouseEnter={e => (e.currentTarget).style.color = "#e8e8e8"} onMouseLeave={e => (e.currentTarget).style.color = "rgba(255,255,255,0.28)"} data-tooltip="New tab" aria-label="New tab"><Plus size={16} /></motion.button>
             </div>
           </div>
           )}
@@ -6416,7 +6425,7 @@ function BrowserApp({
             {activeTab?.incognito && <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0 0.4rem 0 0", borderRight: "1px solid #2a2a2a", marginRight: "0.15rem" }}><EyeOff size={11} style={{ opacity: 0.5 }} /><span style={{ fontSize: "0.55rem", color: "rgba(255,255,255,0.3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>incognito</span></div>}
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleBack} disabled={!canBack} style={canBack ? btn : btnOff} {...hov(canBack)} data-tooltip="Back" aria-label="Back"><ArrowLeft size={16} /></motion.button>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleForward} disabled={!canForward} style={canForward ? btn : btnOff} {...hov(canForward)} data-tooltip="Forward" aria-label="Forward"><ArrowRight size={16} /></motion.button>
-            <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleReload} style={btn} {...hov(true)} data-tooltip="Reload" aria-label="Reload">â†º</motion.button>
+            <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleReload} style={btn} {...hov(true)} data-tooltip="Reload" aria-label="Reload"><RotateCw size={16} /></motion.button>
             {settings.adblockEnabled && adblockCount > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "0.15rem", padding: "0 0.2rem", color: "rgba(255,255,255,0.3)", fontSize: "0.55rem", flexShrink: 0 }}>
                 <Shield size={10} />
@@ -6441,7 +6450,7 @@ function BrowserApp({
                         handleNavigate(searchUrl(s, settings.searchEngine));
                       }
                     }}
-                    placeholder="search, url, or unstable://â€¦"
+                    placeholder="search, url, or unstable://…"
                     style={{ width: "100%", background: "#0a0a0a", border: "1px solid #1e1e1e", color: "#e0e0e0", padding: "0.26rem 1.5rem 0.26rem 0.65rem", fontSize: "0.77rem", fontFamily: "'Space Grotesk', sans-serif", outline: "none", borderRadius: "0", letterSpacing: "0.01em", transition: "border-color 0.15s" }}
                   />
                 <button type="button" onClick={async () => {
@@ -6580,7 +6589,7 @@ function BrowserApp({
           )}
           {/* Tab stage. A tab is mounted when it is active, the other half of a
               split, still loading (so a background navigation finishes), playing
-              media, or one of the few most recently used tabs â€” those stay warm
+              media, or one of the few most recently used tabs — those stay warm
               so switching back to them is instant instead of a cold proxy
               reload. Everything older is unmounted: mounting every tab made the
               app crawl. Split view is inline rects over the same wrappers, so
@@ -6732,7 +6741,7 @@ function BrowserApp({
               <p style={{ margin: 0, color: "rgba(255,255,255,0.35)", fontSize: "0.62rem", fontFamily: "'Space Grotesk', sans-serif", maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{qrUrl}</p>
               <div style={{ display: "flex", gap: "0.5rem" }}>
                 <motion.button whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={copyQrUrl}
-                  style={{ background: "#e8e8e8", color: "#0d0d0d", border: "none", padding: "0.4rem 1rem", borderRadius: "0", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.72rem", letterSpacing: "0.08em", textTransform: "uppercase", fontWeight: 600 }}>{qrCopied ? "âœ“ Copied" : "Copy URL"}</motion.button>
+                  style={{ background: "#e8e8e8", color: "#0d0d0d", border: "none", padding: "0.4rem 1rem", borderRadius: "0", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.72rem", letterSpacing: "0.08em", textTransform: "uppercase", fontWeight: 600 }}>{qrCopied ? "✓ Copied" : "Copy URL"}</motion.button>
                 <motion.button whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={saveQrPng}
                   style={{ background: "#222", color: "#e8e8e8", border: "1px solid #444", padding: "0.4rem 1rem", borderRadius: "0", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.72rem", letterSpacing: "0.08em", textTransform: "uppercase" }}>Save PNG</motion.button>
                 <motion.button whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={() => setQrUrl(null)}
@@ -6756,12 +6765,12 @@ function BrowserApp({
   );
 }
 
-// â”€â”€â”€ Loading Spinner â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Loading Spinner ─────────────────────────────────────────────────────────
 
 const LOADING_MESSAGES = [
-  { at: 0, text: "Starting servicesâ€¦" },
-  { at: 33, text: "Connectingâ€¦" },
-  { at: 66, text: "Almost readyâ€¦" },
+  { at: 0, text: "Starting services…" },
+  { at: 33, text: "Connecting…" },
+  { at: 66, text: "Almost ready…" },
 ];
 
 function LoadingSpinner() {
@@ -6803,7 +6812,7 @@ function LoadingSpinner() {
   );
 }
 
-// â”€â”€â”€ Root â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Root ─────────────────────────────────────────────────────────────────────
 
 export default function App() {
   const deployment = useDeploymentMode();
@@ -7018,7 +7027,7 @@ export default function App() {
             style={{ position: "fixed", bottom: 20, right: 20, background: "rgba(17,17,17,0.96)", border: "1px solid #2a2a2a", borderRadius: "6px", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.72rem", letterSpacing: "0.02em", maxWidth: 340, padding: "0.7rem 2.2rem 0.7rem 1rem", color: "rgba(255,255,255,0.85)", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)", boxShadow: "0 8px 32px rgba(0,0,0,0.5)", zIndex: 99999, lineHeight: 1.5 }}
           >
             <div style={{ fontWeight: 700, color: "#fff", marginBottom: 2, letterSpacing: "0.04em" }}>Content filter detected</div>
-            <div style={{ color: "rgba(255,255,255,0.55)" }}>Securly is installed in this browser â€” your school may be monitoring this device.</div>
+            <div style={{ color: "rgba(255,255,255,0.55)" }}>Securly is installed in this browser — your school may be monitoring this device.</div>
             <button
               onClick={() => { setFilterNotice(false); try { localStorage.setItem("unstable_filter_notice_seen", "1"); } catch { /* ignore */ } }}
               style={{ position: "absolute", top: 6, right: 8, background: "none", border: "none", color: "rgba(255,255,255,0.4)", cursor: "pointer", padding: 0, fontSize: "0.9rem", lineHeight: 1, fontFamily: "inherit" }}

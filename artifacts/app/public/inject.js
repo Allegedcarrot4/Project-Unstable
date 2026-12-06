@@ -454,10 +454,17 @@
         navTimer = setTimeout(function() { navTimer = null; reportLocation(); }, 60);
       }
       try {
-        const origPushState = history.pushState;
-        const origReplaceState = history.replaceState;
-        history.pushState = function() { const r = origPushState.apply(this, arguments); scheduleReport(); return r; };
-        history.replaceState = function() { const r = origReplaceState.apply(this, arguments); scheduleReport(); return r; };
+        // Patch the prototype, never the `history` instance. Assigning an own
+        // `history.pushState` creates a shadowing data property, so the
+        // Scramjet client's `History.prototype` proxy (which rewrites
+        // same-origin paths such as "/" into "/ham/https%3A…") is bypassed and
+        // a page's history.replaceState("/") rewrites the real frame URL to
+        // the app root — the address bar then shows "/" instead of the site.
+        const historyProto = History.prototype;
+        const origPushState = historyProto.pushState;
+        const origReplaceState = historyProto.replaceState;
+        historyProto.pushState = function() { const r = origPushState.apply(this, arguments); scheduleReport(); return r; };
+        historyProto.replaceState = function() { const r = origReplaceState.apply(this, arguments); scheduleReport(); return r; };
       } catch { /* history may be locked down */ }
       window.addEventListener("popstate", scheduleReport);
       window.addEventListener("hashchange", scheduleReport);

@@ -114,6 +114,18 @@ export function decodeProxyUrl(url: string, scrController?: ScramjetCtrl | null)
   return url;
 }
 
+const PROXY_PREFIXES = [SCRAMJET_PREFIX, UV_PREFIX, NOVA_PREFIX, MOONBEAM_PREFIX];
+
+/**
+ * True when a same-origin path is a proxied navigation (any engine). Proxied
+ * tabs only ever have documents under these prefixes, so anything else (e.g. a
+ * page's `history.replaceState("/")` leaking onto our origin) must not be
+ * treated as the tab's live URL.
+ */
+export function isProxyPath(path: string): boolean {
+  return PROXY_PREFIXES.some(prefix => path.startsWith(prefix));
+}
+
 export function hostnameFromTabUrl(tabUrl: string, scrController?: ScramjetCtrl | null): string | null {
   if (!tabUrl || tabUrl.startsWith("unstable://")) return null;
   try {
