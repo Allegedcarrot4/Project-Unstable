@@ -4,7 +4,7 @@ import { motion, AnimatePresence, useMotionValue, useSpring, useVelocity, useTra
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
-import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Brain, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Play, Pause, SkipBack, SkipForward, Music, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick } from "lucide-react";
+import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Brain, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick } from "lucide-react";
 
 import { ErrorScreen } from "./components/ErrorScreen";
 import { DownloadIndicator } from "./components/DownloadIndicator";
@@ -214,8 +214,10 @@ interface Settings {
   newtabMode: "mue" | "legacy";
   verticalTabs: boolean;
   showMsIndicator: boolean;
-  /** External sites pinned to the sidebar. Spotify is the only default. */
+  /** External sites pinned to the sidebar. Empty by default. */
   sidebarSites: SidebarSite[];
+  /** One-time marker: the old default sidebar site (Spotify) was migrated out. */
+  sidebarSitesMigrated?: boolean;
   /** When true, pinned tabs also appear in the sidebar. */
   pinnedTabsToSidebar: boolean;
   // SSH settings
@@ -247,18 +249,6 @@ interface Tab {
    * redirect never re-mounts the frame.
    */
   currentUrl?: string;
-}
-
-/** Playback state reported by inject.js for a tab's proxied page. */
-interface MediaState {
-  playing: boolean;
-  hasMedia: boolean;
-  title: string;
-  artist: string;
-  album: string;
-  artwork: string;
-  currentTime: number;
-  duration: number;
 }
 
 interface Profile {
@@ -309,8 +299,9 @@ function searchUrl(query: string, engine: string) {
   return e.url + encodeURIComponent(query);
 }
 
-// Premade sidebar sites offered in Settings. Spotify is the only one enabled by
-// default; everything else is opt-in.
+// Premade sidebar sites offered in Settings. None are pinned by default: the
+// sidebar starts empty and sites are added from the presets below (or a custom
+// URL).
 const SIDEBAR_SITE_PRESETS: SidebarSite[] = [
   { id: "spotify", name: "Spotify", url: "https://open.spotify.com", icon: "spotify" },
   { id: "discord", name: "Discord", url: "https://discord.com/app" },
@@ -320,7 +311,7 @@ const SIDEBAR_SITE_PRESETS: SidebarSite[] = [
   { id: "instagram", name: "Instagram", url: "https://www.instagram.com" },
 ];
 
-const DEFAULT_SIDEBAR_SITES: SidebarSite[] = [SIDEBAR_SITE_PRESETS[0]];
+const DEFAULT_SIDEBAR_SITES: SidebarSite[] = [];
 
 const DEFAULT_SETTINGS: Settings = {
   cloak: "none",
@@ -345,6 +336,7 @@ const DEFAULT_SETTINGS: Settings = {
   verticalTabs: false,
   showMsIndicator: false,
   sidebarSites: [...DEFAULT_SIDEBAR_SITES],
+  sidebarSitesMigrated: true,
   pinnedTabsToSidebar: true,
   sshWasmPath: "/assets/lunassh.wasm",
   sshWasmExecPath: "/assets/wasm_exec.js",
@@ -595,15 +587,24 @@ function loadSettings(): Settings {
       newtabMode: parsed.newtabMode ?? "legacy",
       verticalTabs: parsed.verticalTabs ?? false,
       showMsIndicator: parsed.showMsIndicator ?? false,
-      sidebarSites: Array.isArray(parsed.sidebarSites)
-        ? parsed.sidebarSites
-            .filter((s: unknown): s is SidebarSite => {
-              if (!s || typeof s !== "object") return false;
-              const site = s as Record<string, unknown>;
-              return typeof site.id === "string" && typeof site.name === "string" && typeof site.url === "string";
-            })
-            .map((s: SidebarSite) => ({ id: s.id, name: s.name, url: s.url, icon: typeof s.icon === "string" ? s.icon : undefined }))
-        : [...DEFAULT_SIDEBAR_SITES],
+      sidebarSites: (() => {
+        const sites: SidebarSite[] = Array.isArray(parsed.sidebarSites)
+          ? parsed.sidebarSites
+              .filter((s: unknown): s is SidebarSite => {
+                if (!s || typeof s !== "object") return false;
+                const site = s as Record<string, unknown>;
+                return typeof site.id === "string" && typeof site.name === "string" && typeof site.url === "string";
+              })
+              .map((s: SidebarSite) => ({ id: s.id, name: s.name, url: s.url, icon: typeof s.icon === "string" ? s.icon : undefined }))
+          : [...DEFAULT_SIDEBAR_SITES];
+        // Spotify used to be pinned to the sidebar by default. Drop that saved
+        // default once (tracked inside settings, so a second load can't undo
+        // it); Spotify stays available as a preset in Settings, and a user who
+        // adds it back after this migration keeps it.
+        if (parsed.sidebarSitesMigrated === true) return sites;
+        return sites.filter(s => !(s.id === "spotify" && s.url === "https://open.spotify.com"));
+      })(),
+      sidebarSitesMigrated: true,
       pinnedTabsToSidebar: parsed.pinnedTabsToSidebar ?? true,
       sshWasmPath: typeof parsed.sshWasmPath === "string" ? parsed.sshWasmPath : "/assets/lunassh.wasm",
       sshWasmExecPath: typeof parsed.sshWasmExecPath === "string" ? parsed.sshWasmExecPath : "/assets/wasm_exec.js",
@@ -1238,109 +1239,6 @@ function useDeploymentMode(): "detecting" | DeploymentMode {
 }
 
 // ─── Magic Cursor ─────────────────────────────────────────────────────────────
-
-// ─── Floating music controller ────────────────────────────────────────────────
-// Pops up when inject.js reports audio playing in any tab. Can be dismissed
-// (dismissal persists in localStorage) and reopened via the small pill button.
-
-const MEDIA_DISMISS_KEY = "unstable_media_controller_dismissed";
-
-function formatMediaTime(sec: number): string {
-  if (!isFinite(sec) || sec < 0) return "0:00";
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-function MediaController({
-  state,
-  tabId,
-  onCommand,
-  onDismiss,
-}: {
-  state: MediaState;
-  tabId: string;
-  onCommand: (action: "toggle" | "next" | "prev") => void;
-  onDismiss: () => void;
-}) {
-  const progress = state.duration > 0 ? Math.min(1, state.currentTime / state.duration) : 0;
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 12 }}
-      transition={{ type: "spring", stiffness: 320, damping: 28 }}
-      data-tab={tabId}
-      style={{
-        position: "fixed",
-        bottom: 16,
-        right: 16,
-        zIndex: 1000001,
-        width: 300,
-        padding: "0.7rem 0.8rem 0.6rem",
-        background: "radial-gradient(circle 140px at 30% 0%, rgba(255,255,255,0.09), rgba(255,255,255,0.02) 75%), linear-gradient(135deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03))",
-        border: "1px solid rgba(255,255,255,0.18)",
-        borderRadius: "8px",
-        fontFamily: "'Space Grotesk', sans-serif",
-        color: "#e8e8e8",
-        boxShadow: "inset 0 1px 0 rgba(255,255,255,0.10), 0 12px 32px rgba(0,0,0,0.5)",
-        backdropFilter: "blur(16px) saturate(1.1)",
-        WebkitBackdropFilter: "blur(16px) saturate(1.1)",
-      }}
-    >
-      <div style={{ display: "flex", gap: "0.65rem", alignItems: "center" }}>
-        {/* Artwork */}
-        <div style={{ width: 42, height: 42, borderRadius: "0", flexShrink: 0, overflow: "hidden", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.10)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-          {state.artwork ? (
-            <img src={state.artwork} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
-          ) : (
-            <Music size={16} style={{ color: "rgba(255,255,255,0.35)" }} />
-          )}
-        </div>
-        {/* Track info */}
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 600, letterSpacing: "0.02em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {state.title || "Unknown title"}
-          </div>
-          <div style={{ fontSize: "0.6rem", color: "rgba(255,255,255,0.45)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginTop: "1px" }}>
-            {state.artist || (state.album || "Unknown artist")}
-          </div>
-        </div>
-        {/* Dismiss */}
-        <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={onDismiss} aria-label="Close player"
-          style={{ background: "none", border: "none", color: "rgba(255,255,255,0.35)", cursor: "pointer", padding: "0.2rem", display: "flex", flexShrink: 0 }}>
-          <X size={14} />
-        </motion.button>
-      </div>
-
-      {/* Progress */}
-      <div style={{ height: "3px", borderRadius: "10px", background: "rgba(255,255,255,0.10)", margin: "0.55rem 0 0.45rem", overflow: "hidden" }}>
-        <div style={{ height: "100%", width: `${progress * 100}%`, background: "rgba(255,255,255,0.55)", borderRadius: "10px", transition: "width 0.9s linear" }} />
-      </div>
-
-      {/* Controls */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 0.15rem" }}>
-        <span style={{ fontSize: "0.58rem", color: "rgba(255,255,255,0.35)", fontVariantNumeric: "tabular-nums" }}>
-          {formatMediaTime(state.currentTime)} / {formatMediaTime(state.duration)}
-        </span>
-        <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
-          <motion.button whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.92 }} onClick={() => onCommand("prev")} aria-label="Previous track"
-            style={{ background: "none", border: "none", color: "rgba(255,255,255,0.55)", cursor: "pointer", padding: "0.25rem", display: "flex" }}>
-            <SkipBack size={15} />
-          </motion.button>
-          <motion.button whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.92 }} onClick={() => onCommand("toggle")} aria-label={state.playing ? "Pause" : "Play"}
-            style={{ background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.18)", color: "#e8e8e8", cursor: "pointer", padding: "0.35rem", borderRadius: "50%", display: "flex", width: 30, height: 30, alignItems: "center", justifyContent: "center" }}>
-            {state.playing ? <Pause size={13} /> : <Play size={13} />}
-          </motion.button>
-          <motion.button whileHover={{ scale: 1.08 }} whileTap={{ scale: 0.92 }} onClick={() => onCommand("next")} aria-label="Next track"
-            style={{ background: "none", border: "none", color: "rgba(255,255,255,0.55)", cursor: "pointer", padding: "0.25rem", display: "flex" }}>
-            <SkipForward size={15} />
-          </motion.button>
-        </div>
-      </div>
-    </motion.div>
-  );
-}
 
 function MagicCursor({ suppressed }: { suppressed?: boolean }) {
   const mouseX = useMotionValue(0);
@@ -2156,7 +2054,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.85rem", marginTop: 0 }}>sidebar sites</p>
         <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Pin websites to the sidebar. Spotify is included by default — remove it or add more below. Sites open through the proxy inside Unstable.
+          Pin websites to the sidebar. Nothing is pinned by default — add a preset below (Spotify, Discord, TikTok, Snapchat, YouTube, Instagram) or any custom site. Sites open through the proxy inside Unstable.
         </p>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", marginBottom: "1.1rem" }}>
@@ -4821,9 +4719,6 @@ function BrowserApp({
   const qrCopyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [pendingPerm, setPendingPerm] = useState<{ id: string; permission: string; origin: string } | null>(null);
   const pendingPermResolve = useRef<((allowed: boolean) => void) | null>(null);
-  // Media (music controller) state per tab, fed by inject.js postMessage
-  const [mediaByTab, setMediaByTab] = useState<Record<string, MediaState>>({});
-  const [mediaDismissed, setMediaDismissed] = useState<boolean>(() => localStorage.getItem(MEDIA_DISMISS_KEY) === "1");
   const navRefs = useRef({ handleNavigate: (url: string, tabId?: string) => {}, handleNewTab: () => {}, activateTab: (id: string) => {}, handleOpenLink: (url: string) => {} });
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const iframeRefs = useRef<Record<string, HTMLIFrameElement>>({});
@@ -5212,33 +5107,6 @@ function BrowserApp({
           try { if (new URL(url).origin === location.origin) return; } catch { /* ignore */ }
           navRefs.current.handleOpenLink(url);
         }
-        return;
-      }
-      if (e.data?.type === "unstable-media-state") {
-        // Attribute the report to the tab whose iframe sent it
-        let tabId = activeTabId;
-        try {
-          for (const [id, el] of Object.entries(iframeRefs.current)) {
-            if (el && el.contentWindow === e.source) { tabId = id; break; }
-          }
-        } catch { /* fall back to active tab */ }
-        const d = e.data as Partial<MediaState> & { type: string };
-        const next: MediaState = {
-          playing: Boolean(d.playing),
-          hasMedia: Boolean(d.hasMedia),
-          title: typeof d.title === "string" ? d.title : "",
-          artist: typeof d.artist === "string" ? d.artist : "",
-          album: typeof d.album === "string" ? d.album : "",
-          artwork: typeof d.artwork === "string" ? d.artwork : "",
-          currentTime: typeof d.currentTime === "number" ? d.currentTime : 0,
-          duration: typeof d.duration === "number" ? d.duration : 0,
-        };
-        setMediaByTab(prev => {
-          // Ignore the "idle" heartbeat from a tab we've never seen media on
-          if (!next.hasMedia && !next.playing && !prev[tabId]) return prev;
-          if (JSON.stringify(prev[tabId]) === JSON.stringify(next)) return prev;
-          return { ...prev, [tabId]: next };
-        });
         return;
       }
     }
@@ -5883,7 +5751,6 @@ function BrowserApp({
     }
     const idx = tabs.findIndex(t => t.id === id);
     const next = tabs.filter(t => t.id !== id); setTabs(next);
-    setMediaByTab(prev => { if (!(id in prev)) return prev; const n = { ...prev }; delete n[id]; return n; });
     const newActive = activeTabId === id ? next[Math.min(idx, next.length - 1)].id : activeTabId;
     if (activeTabId === id) setActiveTabId(newActive);
     if (split?.other === id) { setSplit(null); return; }
@@ -6309,85 +6176,10 @@ function BrowserApp({
     );
   }, [settings, customShortcuts, user, profile, session, onAuthenticated, scrController, proxyStatus.phase, syncTabFromFrame, activeTabId]);
 
-  // ─── Floating music controller wiring ──────────────────────────────────────
-  const activeMedia = useMemo(() => {
-    const entries = Object.entries(mediaByTab);
-    if (entries.length === 0) return null;
-    const active = mediaByTab[activeTabId];
-    if (active && (active.playing || active.hasMedia)) {
-      return { tabId: activeTabId, state: active };
-    }
-    const playing = entries.find(([, m]) => m.playing);
-    if (playing) return { tabId: playing[0], state: playing[1] };
-    return null;
-  }, [mediaByTab, activeTabId]);
-  const anyMedia = Object.values(mediaByTab).some(m => m.hasMedia || m.playing);
-
-  function sendMediaCommand(tabId: string, action: "toggle" | "next" | "prev") {
-    const el = iframeRefs.current[tabId];
-    try { el?.contentWindow?.postMessage({ type: "unstable-media-control", action }, "*"); } catch { /* ignore */ }
-  }
-  function dismissMediaController() {
-    localStorage.setItem(MEDIA_DISMISS_KEY, "1");
-    setMediaDismissed(true);
-  }
-  function reopenMediaController() {
-    localStorage.removeItem(MEDIA_DISMISS_KEY);
-    setMediaDismissed(false);
-  }
-
   return (
     <>
       {settings.magicCursorEnabled ? <MagicCursor /> : null}
       <DownloadIndicator onOpen={() => handleNavigate("unstable://downloads")} />
-      <AnimatePresence>
-        {activeMedia && !mediaDismissed && (
-          <MediaController
-            key={activeMedia.tabId}
-            state={activeMedia.state}
-            tabId={activeMedia.tabId}
-            onCommand={a => sendMediaCommand(activeMedia.tabId, a)}
-            onDismiss={dismissMediaController}
-          />
-        )}
-        {mediaDismissed && anyMedia && (
-          <motion.button
-            key="media-reopen"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ duration: 0.2 }}
-            onClick={reopenMediaController}
-            aria-label="Open music player"
-            data-tooltip="Music player"
-            style={{
-              position: "fixed",
-              bottom: 16,
-              right: 16,
-              zIndex: 1000001,
-              display: "flex",
-              alignItems: "center",
-              gap: "0.45rem",
-              padding: "0.5rem 0.75rem",
-              background: "radial-gradient(circle 100px at 50% 50%, rgba(255,255,255,0.08), rgba(255,255,255,0.02) 72%), linear-gradient(135deg, rgba(255,255,255,0.10), rgba(255,255,255,0.03))",
-              border: "1px solid rgba(255,255,255,0.18)",
-              borderRadius: "8px",
-              color: "#e8e8e8",
-              fontFamily: "'Space Grotesk', sans-serif",
-              fontSize: "0.66rem",
-              letterSpacing: "0.08em",
-              textTransform: "uppercase",
-              cursor: "pointer",
-              boxShadow: "inset 0 1px 0 rgba(255,255,255,0.10), 0 10px 28px rgba(0,0,0,0.45)",
-              backdropFilter: "blur(14px)",
-              WebkitBackdropFilter: "blur(14px)",
-            }}
-          >
-            <Music size={13} style={{ color: "rgba(255,255,255,0.6)" }} />
-            player
-          </motion.button>
-        )}
-      </AnimatePresence>
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -6595,12 +6387,12 @@ function BrowserApp({
             <button onClick={() => setFullscreen(false)} style={{ position: "absolute", top: 12, right: 12, zIndex: 999, background: "rgba(0,0,0,0.6)", border: "1px solid #333", color: "#e8e8e8", cursor: "pointer", padding: "6px 10px", borderRadius: "10px", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.62rem", letterSpacing: "0.1em", textTransform: "uppercase" }}>exit fullscreen</button>
           )}
           {/* Tab stage. A tab is mounted when it is active, the other half of a
-              split, still loading (so a background navigation finishes), playing
-              media, or one of the few most recently used tabs — those stay warm
-              so switching back to them is instant instead of a cold proxy
-              reload. Everything older is unmounted: mounting every tab made the
-              app crawl. Split view is inline rects over the same wrappers, so
-              toggling split never remounts a tab. */}
+              split, still loading (so a background navigation finishes), or one
+              of the few most recently used tabs — those stay warm so switching
+              back to them is instant instead of a cold proxy reload. Everything
+              older is unmounted: mounting every tab made the app crawl. Split
+              view is inline rects over the same wrappers, so toggling split
+              never remounts a tab. */}
           <div ref={stageRef} style={{ position: "relative", width: "100%", height: "100%", overflow: "hidden" }}>
             {(() => {
               const horizontal = split ? split.direction === "horizontal" : false;
@@ -6620,7 +6412,6 @@ function BrowserApp({
                 || (!!split && tab.id === split.other)
                 || tab.loading
                 || keepAlive.has(tab.id)
-                || !!mediaByTab[tab.id]?.playing,
               );
               return (
                 <>
