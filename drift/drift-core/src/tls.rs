@@ -36,19 +36,30 @@ pub fn build_client_config(opts: &TlsOptions) -> Result<Arc<ClientConfig>> {
     }
 
     // Browsers expose no AES acceleration to WebAssembly, so AES-GCM is
-    // several times slower than ChaCha20-Poly1305 there. Offer ChaCha20 for
-    // TLS 1.3 (dropping the AES suites, which servers otherwise prefer) and
-    // keep the TLS 1.2 AES suites so older servers still negotiate.
+    // several times slower than ChaCha20-Poly1305 there. Offer ChaCha20
+    // first: servers that honour client preference (the CDNs behind most
+    // large sites) then pick it and we keep the speed win.
+    //
+    // AES must still be advertised, though. Some endpoints — notably
+    // Microsoft/Azure Front Door (vscode.dev, microsoft.com, bing.com) —
+    // do not support ChaCha20 at all and abort a TLS 1.3 handshake that
+    // offers only ChaCha20 with a `handshake_failure` alert. Since the
+    // servers choose, adding AES after ChaCha20 keeps ChaCha20 on the hosts
+    // that support it and simply lets the rest negotiate AES.
     #[cfg(target_arch = "wasm32")]
     let mut config = {
         use rustls::crypto::ring::cipher_suite as cs;
         let mut provider = rustls::crypto::ring::default_provider();
         provider.cipher_suites = vec![
             cs::TLS13_CHACHA20_POLY1305_SHA256,
+            cs::TLS13_AES_128_GCM_SHA256,
+            cs::TLS13_AES_256_GCM_SHA384,
             cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
             cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
             cs::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
             cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            cs::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            cs::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
         ];
         ClientConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&versions)
