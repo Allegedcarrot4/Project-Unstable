@@ -1,0 +1,51 @@
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+[1m[33mwarning[0m[1m: unused field `repository` in `workspace.package`[0m
+  [1m[94m--> [0mCargo.toml:15:1
+   [1m[94m|[0m
+[1m[94m15[0m [1m[94m|[0m repository = "https://github.com/Allegedcarrot4/Unstable-Drift"
+   [1m[94m|[0m [1m[33m^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `cargo::unused_workspace_package_fields` is set to `warn` by default
+[1m[96mhelp[0m: consider removing the field `workspace.package.repository`
+[1m[33mwarning[0m[1m: unused field `authors` in `workspace.package`[0m
+  [1m[94m--> [0mCargo.toml:16:1
+   [1m[94m|[0m
+[1m[94m16[0m [1m[94m|[0m authors = ["Unstable"]
+   [1m[94m|[0m [1m[33m^^^^^^^[0m
+   [1m[94m|[0m
+[1m[96mhelp[0m: consider removing the field `workspace.package.authors`
+[1m[33mwarning[0m: workspace (manifest) generated 2 warnings
+[1m[92m   Compiling[0m drift-core v1.0.2 (/home/runner/work/Project-Unstable/Project-Unstable/drift/drift-core)
+warning: function `read_body` is never used
+   --> drift-core/src/http1.rs:510:10
+    |
+510 | async fn read_body<S>(
+    |          ^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+
+warning: function `read_exact_body` is never used
+   --> drift-core/src/http1.rs:566:10
+    |
+566 | async fn read_exact_body<S>(
+    |          ^^^^^^^^^^^^^^^
+
+
+warning: function `read_chunked_body` is never used
+   --> drift-core/src/http1.rs:590:10
+    |
+590 | async fn read_chunked_body<S>(
+    |          ^^^^^^^^^^^^^^^^^
+
+
+[1m[92m   Compiling[0m drift v1.0.2 (/home/runner/work/Project-Unstable/Project-Unstable/drift/drift)
+[1m[92m   Compiling[0m drift-wasm v1.0.2 (/home/runner/work/Project-Unstable/Project-Unstable/drift/drift-wasm)
+[1m[92m    Finished[0m `release` profile [optimized + debuginfo] target(s) in 9.88s
+[INFO]: ⬇️  Installing wasm-bindgen...
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: Optional fields missing from Cargo.toml: 'description', 'repository'. These are not necessary, but recommended
+[INFO]: License key is set in Cargo.toml but no LICENSE file(s) were found; Please add the LICENSE file(s) to your project directory
+[INFO]: ✨   Done in 15.56s
+[INFO]: 📦   Your wasm pkg is ready to publish at drift/drift-wasm/pkg.
