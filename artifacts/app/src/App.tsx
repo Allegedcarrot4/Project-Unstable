@@ -5808,10 +5808,17 @@ function BrowserApp({
     setTabs(prev => prev.map(t => t.id === activeTabId ? { ...t, url: t.history[idx], currentUrl: t.history[idx], historyIndex: idx, loading: true } : t));
   }
   function handleReload() {
-    if (!iframeRef.current) return;
-    // Do one deliberate navigation. Clearing src first caused proxied sites
-    // (especially YouTube) to bootstrap multiple times before the real page.
-    iframeRef.current.src = iframeRef.current.src;
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    // Reload the document in place so the address bar keeps the exact URL
+    // (a cache-busting query parameter would change it). Re-assigning `src` to
+    // itself is a no-op in most browsers; location.reload() always refetches.
+    try {
+      iframe.contentWindow?.location.reload();
+    } catch {
+      // Cross-origin or mid-navigation: fall back to re-assigning src.
+      iframe.src = iframe.src;
+    }
     updateTab(activeTabId, { loading: true });
   }
   function handleNewTab() { setSplit(null); const tab = makeTab(); setTabs(prev => [...prev, tab]); setActiveTabId(tab.id); }
