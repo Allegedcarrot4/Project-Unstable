@@ -319,17 +319,20 @@
       let lastHref = "";
       let lastTitle = "";
       let navTimer = null;
-      function reportLocation() {
+      // "push" = real navigation (pushState): append a new history entry so
+      // Back/Forward work. "replace"/"load" = redirect or same-page replace:
+      // replace the current entry without growing history.
+      function reportLocation(navType) {
         const href = location.href;
         const title = document.title || "";
         if (href === lastHref && title === lastTitle) return;
         lastHref = href;
         lastTitle = title;
-        try { PARENT.postMessage({ type: "unstable-location-change" }, "*"); } catch { /* ignore */ }
+        try { PARENT.postMessage({ type: "unstable-location-change", navType: navType || "load" }, "*"); } catch { /* ignore */ }
       }
-      function scheduleReport() {
+      function scheduleReport(navType) {
         if (navTimer) return;
-        navTimer = setTimeout(function() { navTimer = null; reportLocation(); }, 60);
+        navTimer = setTimeout(function() { navTimer = null; reportLocation(navType); }, 60);
       }
       try {
         // Patch the prototype, never the `history` instance. Assigning an own
@@ -341,12 +344,12 @@
         const historyProto = History.prototype;
         const origPushState = historyProto.pushState;
         const origReplaceState = historyProto.replaceState;
-        historyProto.pushState = function() { const r = origPushState.apply(this, arguments); scheduleReport(); return r; };
-        historyProto.replaceState = function() { const r = origReplaceState.apply(this, arguments); scheduleReport(); return r; };
+        historyProto.pushState = function() { const r = origPushState.apply(this, arguments); scheduleReport("push"); return r; };
+        historyProto.replaceState = function() { const r = origReplaceState.apply(this, arguments); scheduleReport("replace"); return r; };
       } catch { /* history may be locked down */ }
-      window.addEventListener("popstate", scheduleReport);
-      window.addEventListener("hashchange", scheduleReport);
-      document.addEventListener("DOMContentLoaded", scheduleReport);
+      window.addEventListener("popstate", () => scheduleReport("load"));
+      window.addEventListener("hashchange", () => scheduleReport("load"));
+      document.addEventListener("DOMContentLoaded", () => scheduleReport("load"));
       // SPA title updates are the most reliable "navigation settled" signal.
       try {
         const titleEl = document.querySelector("title");

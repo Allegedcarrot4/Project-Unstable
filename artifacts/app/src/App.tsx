@@ -3784,6 +3784,8 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
 }) {
   const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loading…") : "New Tab";
   const label = rawLabel.length > 20 ? rawLabel.slice(0, 20) + "…" : rawLabel;
+  // Chrome-style pinned tabs: favicon only, no title, no close button.
+  const pinned = Boolean(tab.pinned);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [ctxPos, setCtxPos] = useState({ x: 0, y: 0 });
   const ctxRef = useRef<HTMLDivElement>(null);
@@ -3893,22 +3895,21 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
       onClick={onActivate} onMouseDown={e => { if (e.button === 1) { e.preventDefault(); onClose(); } }} onContextMenu={e => { e.preventDefault(); closePreview(); ctxOpenRef.current = true; setCtxPos({ x: e.clientX, y: e.clientY }); setCtxOpen(true); }}
       onMouseEnter={() => { setHovered(true); if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current); hoverTimerRef.current = setTimeout(openPreview, 500); }}
       onMouseLeave={() => { setHovered(false); closePreview(); }}
-      style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0 0.5rem 0 0.7rem", height: "100%", cursor: "pointer", background: isActive ? (tab.incognito ? "#14121a" : "#111") : hovered ? "#0f0f0f" : "transparent", borderRight: "1px solid #1a1a1a", width: 160, flexShrink: 0, transition: "background 0.1s", position: "relative", overflow: "hidden" }}
+      style={{ display: "flex", alignItems: "center", justifyContent: pinned ? "center" : "flex-start", gap: pinned ? 0 : "0.4rem", padding: pinned ? 0 : "0 0.5rem 0 0.7rem", height: "100%", cursor: "pointer", background: isActive ? (tab.incognito ? "#14121a" : "#111") : hovered ? "#0f0f0f" : "transparent", borderRight: "1px solid #1a1a1a", width: pinned ? 44 : 160, flexShrink: 0, transition: "background 0.1s", position: "relative", overflow: "hidden" }}
     >
       <div style={{ width: 14, height: 14, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
         {tab.loading ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: "linear" }} style={{ width: 10, height: 10, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "rgba(255,255,255,0.6)" }} />
-          : tab.favicon ? <img src={tab.favicon} alt="" width={14} height={14} style={{ borderRadius: "10px", objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
+          : tab.favicon ? <img src={tab.favicon} alt={pinned ? rawLabel : ""} width={14} height={14} style={{ borderRadius: "10px", objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
             : <Globe size={14} strokeWidth={1.5} style={{ opacity: 0.35 }} />
         }
       </div>
-      <motion.span layout style={{ flex: 1, fontSize: "0.7rem", color: isActive ? "#e0e0e0" : "rgba(255,255,255,0.35)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", letterSpacing: "0.01em" }}>{label}</motion.span>
-      {tab.incognito && <EyeOff size={10} style={{ flexShrink: 0, opacity: 0.5 }} />}
-      {tab.pinned && <Pin size={10} style={{ flexShrink: 0, opacity: 0.55 }} />}
-      {tab.muted && <VolumeX size={11} style={{ flexShrink: 0, opacity: 0.55 }} />}
-      <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onClose(); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
+      {!pinned && <motion.span layout style={{ flex: 1, fontSize: "0.7rem", color: isActive ? "#e0e0e0" : "rgba(255,255,255,0.35)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", letterSpacing: "0.01em" }}>{label}</motion.span>}
+      {!pinned && tab.incognito && <EyeOff size={10} style={{ flexShrink: 0, opacity: 0.5 }} />}
+      {!pinned && tab.muted && <VolumeX size={11} style={{ flexShrink: 0, opacity: 0.55 }} />}
+      {!pinned && <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onClose(); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
         onMouseEnter={e => (e.currentTarget).style.color = "#e8e8e8"}
         onMouseLeave={e => (e.currentTarget).style.color = "rgba(255,255,255,0.22)"}
-      ><X size={12} /></motion.button>
+      ><X size={12} /></motion.button>}
       <AnimatePresence>
         {ctxOpen && (
           <motion.div ref={ctxRef} initial={{ opacity: 0, scale: 0.95, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: -4 }} transition={{ type: "spring", stiffness: 400, damping: 25 }}
@@ -4116,7 +4117,7 @@ function CollapsedSidebar({
         <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", gap: "0.15rem", alignItems: expanded ? "stretch" : "center" }}>
           {/* Tab list */}
           <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", width: "100%", display: "flex", flexDirection: "column", alignItems: expanded ? "stretch" : "center", padding: expanded ? "0 0.4rem" : 0 }}>
-            {tabs.map(tab => {
+            {[...tabs].sort((a, b) => Number(Boolean(a.pinned)) - Number(Boolean(b.pinned))).map(tab => {
               const active = tab.id === activeTabId;
               const rawLabel = tab.url ? (tab.title || getDomainFromProxyUrl(tab.url) || "Loading…") : "New Tab";
               const label = rawLabel.length > 14 ? rawLabel.slice(0, 14) + "…" : rawLabel;
@@ -4144,7 +4145,7 @@ function CollapsedSidebar({
                         : <CirclePlus size={14} aria-hidden="true" style={{ color: "rgba(255,255,255,0.3)", flexShrink: 0 }} />
                     }
                   </div>
-                  {expanded && (
+                  {expanded && !tab.pinned && (
                     <>
                       <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
                       <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onTabClose(tab.id); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
@@ -4763,7 +4764,7 @@ function BrowserApp({
    * frame mounted (never touch `src`) and mirror the live URL into `currentUrl`
    * so the address bar, tab title and favicon stay correct.
    */
-  const syncTabFromFrame = useCallback((tabId: string) => {
+  const syncTabFromFrame = useCallback((tabId: string, navType: "push" | "replace" | "load" = "load") => {
     const iframe = iframeRefs.current[tabId];
     if (!iframe) return;
     let liveHref = "";
@@ -4806,12 +4807,19 @@ function BrowserApp({
         if (sameUrl && sameTitle && sameFavicon) return t;
         changed = true;
         // Redirects replace the current history entry rather than adding one, so
-        // Back still returns to the page before the redirect.
+        // Back still returns to the page before the redirect. A real pushState
+        // navigation appends a new entry so Back/Forward actually work.
         let history = t.history;
         let historyIndex = t.historyIndex;
         if (historyIndex >= 0 && history[historyIndex] !== liveHref) {
           history = [...history];
-          history[historyIndex] = liveHref;
+          if (navType === "push") {
+            history = history.slice(0, historyIndex + 1);
+            history.push(liveHref);
+            historyIndex = history.length - 1;
+          } else {
+            history[historyIndex] = liveHref;
+          }
         }
         return {
           ...t,
@@ -5094,7 +5102,7 @@ function BrowserApp({
       if (e.data?.type === "unstable-location-change") {
         try {
           for (const [id, el] of Object.entries(iframeRefs.current)) {
-            if (el && el.contentWindow === e.source) { syncTabFromFrame(id); break; }
+            if (el && el.contentWindow === e.source) { syncTabFromFrame(id, e.data.navType); break; }
           }
         } catch { /* ignore */ }
         return;
@@ -5743,11 +5751,20 @@ function BrowserApp({
   }
   navRefs.current = { handleNavigate, handleNewTab, activateTab: handleTabActivate, handleOpenLink };
   function handleCloseTab(id: string) {
-    if (tabs.length === 1) { setTabs([makeTab()]); return; }
     // Cancel in-flight navigation for the closed tab
     if (tabAbortRefs.current[id]) {
       tabAbortRefs.current[id].abort();
       delete tabAbortRefs.current[id];
+    }
+    // Closing the last tab must leave a real, active new tab. Just swapping the
+    // array left activeTabId pointing at a tab that no longer existed, so the
+    // stage rendered nothing (a black screen that could not be recovered).
+    if (tabs.length === 1) {
+      const nt = makeTab();
+      setTabs([nt]);
+      setActiveTabId(nt.id);
+      setSplit(null);
+      return;
     }
     const idx = tabs.findIndex(t => t.id === id);
     const next = tabs.filter(t => t.id !== id); setTabs(next);
@@ -6195,14 +6212,17 @@ function BrowserApp({
                 {(() => {
                   const tabEls: React.ReactNode[] = [];
                   const splitTabIds = split ? new Set([activeTabId, split.other]) : null;
+                  // Pinned tabs sit at the far right of the strip (stable sort,
+                  // so unpinned tabs keep their order).
+                  const orderedTabs = [...tabs].sort((a, b) => Number(Boolean(a.pinned)) - Number(Boolean(b.pinned)));
                   let groupPushed = false;
-                  tabs.forEach(tab => {
+                  orderedTabs.forEach(tab => {
                     if (splitTabIds?.has(tab.id)) {
                       if (groupPushed) return;
                       groupPushed = true;
                       tabEls.push(
                         <div key="split-group" style={{ display: "flex", alignItems: "stretch", height: "100%", background: "#151515", border: "1px solid #262626", borderRadius: "6px", margin: "0 2px", overflow: "hidden", flexShrink: 0 }}>
-                          {tabs.filter(t => splitTabIds.has(t.id)).map(t => (
+                          {orderedTabs.filter(t => splitTabIds.has(t.id)).map(t => (
                             <BrowserTab key={t.id} tab={t} isActive={t.id === activeTabId} onActivate={() => handleTabActivate(t.id)} onClose={() => handleCloseTab(t.id)} onRefresh={() => handleRefreshTab(t.id)} onDuplicate={() => handleDuplicateTab(t.id)} onCloseRight={() => handleCloseTabsToRight(t.id)} onCloseOthers={() => handleCloseOtherTabs(t.id)} onSplit={() => handleSplitTab(t.id)} inSplit={split?.other === t.id} onToggleMute={() => handleToggleMute(t.id)} onTogglePin={() => handleTogglePin(t.id)} thumbnail={tabPreviews[t.id]} readMemory={() => readTabMemory(t)} requestPreview={() => requestTabThumbnail(t.id)} />
                           ))}
                         </div>
