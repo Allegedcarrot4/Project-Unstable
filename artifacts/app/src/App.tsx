@@ -2184,7 +2184,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
                   transition: "all 0.15s",
                 }}
               >
-                <img src={`https://www.google.com/s2/favicons?domain=${new URL(engine.url).hostname}&sz=32`} alt="" width={14} height={14} style={{ borderRadius: "10px", flexShrink: 0 }} />
+                <img src={`https://www.google.com/s2/favicons?domain=${new URL(engine.url).hostname}&sz=32`} alt="" width={14} height={14} style={{ borderRadius: 2, objectFit: "contain", flexShrink: 0 }} />
                 {engine.name}
               </motion.button>
             );
@@ -4104,7 +4104,7 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
     >
       <div style={{ width: 14, height: 14, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
         {tab.loading ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: "linear" }} style={{ width: 10, height: 10, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "rgba(255,255,255,0.6)" }} />
-          : tab.favicon ? <img src={tab.favicon} alt={pinned ? rawLabel : ""} width={14} height={14} style={{ borderRadius: "10px", objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
+          : tab.favicon ? <img src={tab.favicon} alt={pinned ? rawLabel : ""} width={14} height={14} style={{ borderRadius: 2, objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
             : <Globe size={14} strokeWidth={1.5} style={{ opacity: 0.35 }} />
         }
       </div>
@@ -7179,6 +7179,15 @@ export default function App() {
     }
 
     async function loadInitialSession() {
+      // No network: skip Supabase entirely so the app renders immediately.
+      if (!navigator.onLine) {
+        setSession(null);
+        setUser(null);
+        setProfile(null);
+        setAuthContext({ isBanned: false, banReason: null });
+        setAccountLoading(false);
+        return;
+      }
       try {
         const { data } = await withTimeout(supabase.auth.getSession(), ACCOUNT_BOOT_TIMEOUT_MS, "Session restore");
         await syncSession(data.session);

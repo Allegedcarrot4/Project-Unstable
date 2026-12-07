@@ -43,7 +43,8 @@ export function detectDeployment(): Promise<DeploymentMode> {
   if (resolved) return Promise.resolve(resolved);
   if (probe) return probe;
 
-  const probeHealth = async (timeoutMs: number): Promise<"ok" | "bad" | "unreachable"> => {
+  const probeHealth = async (timeoutMs: number): Promise<"ok" | "bad" | "unreachable" | "offline"> => {
+    if (!navigator.onLine) return "offline";
     try {
       const res = await fetch("/api/healthz", {
         signal: AbortSignal.timeout(timeoutMs),
@@ -53,11 +54,16 @@ export function detectDeployment(): Promise<DeploymentMode> {
       const data = (await res.json().catch(() => null)) as { status?: string } | null;
       return res.ok && data?.status === "ok" ? "ok" : "bad";
     } catch {
-      return "unreachable";
+      return navigator.onLine ? "unreachable" : "offline";
     }
   };
 
   probe = (async () => {
+    // No network at all → frontend mode immediately, no point probing.
+    if (!navigator.onLine) {
+      return resolve("frontend");
+    }
+
     // CDN-gateway builds render the UI from a file CDN with no backend at all.
     if ((window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath) {
       return resolve("frontend");
@@ -68,6 +74,8 @@ export function detectDeployment(): Promise<DeploymentMode> {
     // A static host answers immediately (404 or its SPA HTML), which is a
     // definite "no backend".
     if (first === "bad") return resolve("frontend");
+    // No network (not just a slow server) → frontend immediately.
+    if (first === "offline") return resolve("frontend");
 
     // Unreachable is ambiguous: a static host on a broken network and a
     // sleeping/cold Railway container both time out. Retry with a longer
@@ -75,6 +83,7 @@ export function detectDeployment(): Promise<DeploymentMode> {
     // disable accounts and chat for the rest of the session after a cold start.
     const second = await probeHealth(15000);
     if (second === "bad") return resolve("frontend");
+    if (second === "offline") return resolve("frontend");
     return resolve("fullstack");
   })();
 
