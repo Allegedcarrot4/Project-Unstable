@@ -4,12 +4,23 @@ import { motion, AnimatePresence, useMotionValue, useSpring, useVelocity, useTra
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
-import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Brain, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick } from "lucide-react";
+import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick, Blocks } from "lucide-react";
 
 import { ErrorScreen } from "./components/ErrorScreen";
 import { DownloadIndicator } from "./components/DownloadIndicator";
 import { DownloadsPanel } from "./components/DownloadsPanel";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "./components/ui/dialog";
+import {
+  Command,
+  CommandDialog,
+  CommandInput,
+  CommandList,
+  CommandEmpty,
+  CommandGroup,
+  CommandItem,
+  CommandSeparator,
+  CommandShortcut,
+} from "./components/ui/command";
 import { Checkbox } from "./components/ui/checkbox";
 import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 const AIChat = lazy(() => import("./components/AIChat").then(m => ({ default: m.AIChat })));
@@ -24,6 +35,7 @@ import { makeCodec } from "./lib/codec";
 import { useErrorHandler } from "./lib/errorContext";
 import { addHistory, getHistory, clearHistory, deleteHistoryEntry, searchHistory } from "./lib/history";
 import { getBookmarks, addBookmark, removeBookmark, searchBookmarks, isBookmarked } from "./lib/bookmarks";
+import { getExtensions, saveExtension, removeExtension, toggleExtension, patchExtensionArchive, type Extension } from "./lib/extensions";
 import { getDownloads, addDownload, removeDownload, clearDownloads, updateDownload, startDownload, setDownloadTransport, retryDownload, cancelDownload, formatBytes, formatSpeed, deriveFilename, saveBlob, subscribe, type DownloadEntry } from "./lib/downloads";
 import { loadWidgetConfig, saveWidgetConfig, toggleWidget, getGreeting, QUOTES, type WidgetType, type WidgetConfig, type Quote } from "./lib/widgets";
 import {
@@ -211,6 +223,7 @@ interface Settings {
   uiScale: number;
   confirmLeave: boolean;
   magicCursorEnabled: boolean;
+  statusBarEnabled: boolean;
   newtabMode: "mue" | "legacy";
   verticalTabs: boolean;
   showMsIndicator: boolean;
@@ -238,7 +251,6 @@ interface Tab {
   id: string; title: string; url: string; favicon: string;
   history: string[]; historyIndex: number; loading: boolean;
   muted: boolean;
-  incognito?: boolean;
   /** Pinned tabs can be surfaced in the sidebar (see pinnedTabsToSidebar). */
   pinned?: boolean;
   /** Last proxied page before opening an unstable:// section (games, settings, etc.) */
@@ -332,6 +344,7 @@ const DEFAULT_SETTINGS: Settings = {
   uiScale: 1,
   confirmLeave: false,
   magicCursorEnabled: false,
+  statusBarEnabled: false,
   newtabMode: "legacy",
   verticalTabs: false,
   showMsIndicator: false,
@@ -584,6 +597,7 @@ function loadSettings(): Settings {
       uiScale: typeof parsed.uiScale === "number" ? parsed.uiScale : 1,
       confirmLeave: parsed.confirmLeave ?? false,
       magicCursorEnabled: parsed.magicCursorEnabled ?? false,
+      statusBarEnabled: parsed.statusBarEnabled ?? false,
       newtabMode: parsed.newtabMode ?? "legacy",
       verticalTabs: parsed.verticalTabs ?? false,
       showMsIndicator: parsed.showMsIndicator ?? false,
@@ -756,7 +770,7 @@ function openCloakPopup(decoyUrl: string = "https://www.google.com") {
 
 // ─── Tab factory ─────────────────────────────────────────────────────────────
 
-function makeTab(url = "", incognito = false): Tab {
+function makeTab(url = ""): Tab {
   let title = "New Tab", favicon = "";
   if (url && !url.startsWith("unstable://")) {
     try { const d = new URL(url.startsWith("http") ? url : "https://" + url).hostname; title = d; favicon = faviconUrl(d); } catch { }
@@ -764,7 +778,7 @@ function makeTab(url = "", incognito = false): Tab {
     title = url.slice("unstable://".length);
     title = title.charAt(0).toUpperCase() + title.slice(1);
   }
-  return { id: Math.random().toString(36).slice(2), title, url, favicon, history: url ? [url] : [], historyIndex: url ? 0 : -1, loading: false, muted: false, incognito, currentUrl: url };
+  return { id: Math.random().toString(36).slice(2), title, url, favicon, history: url ? [url] : [], historyIndex: url ? 0 : -1, loading: false, muted: false, currentUrl: url };
 }
 
 // ─── Proxy state ──────────────────────────────────────────────────────────────
@@ -1404,7 +1418,7 @@ function EngineBadge({ label, status }: { label: string; status: EngineStatus })
   );
 }
 
-function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServer = "", wispRelayUrl = "", transportEncryption = false, settings }: { visible: boolean; leftOffset?: number; transportMode?: TransportMode; wispServer?: string; wispRelayUrl?: string; transportEncryption?: boolean; settings: Settings }) {
+function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServer = "", wispRelayUrl = "", transportEncryption = false, settings, bandwidth }: { visible: boolean; leftOffset?: number; transportMode?: TransportMode; wispServer?: string; wispRelayUrl?: string; transportEncryption?: boolean; settings: Settings; bandwidth: { total: number; speed: number } }) {
   const s = useProxyStatus();
 
   const green = "rgba(80,200,120,0.9)", gray = "rgba(255,255,255,0.15)", red = "rgba(220,80,80,0.9)", amber = "rgba(200,170,80,0.85)";
@@ -1418,6 +1432,15 @@ function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServe
           : isError ? `err: ${s.message.slice(0, 40)}`
             : "…";
   const phaseColor = isReady ? green : isError ? red : amber;
+
+  // Superhuman-inspired bandwidth mini-panel: compact, always legible.
+  const formatBW = (b: number) => {
+    if (b < 1024) return `${b} B`;
+    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1073741824) return `${(b / 1048576).toFixed(1)} MB`;
+    return `${(b / 1073741824).toFixed(2)} GB`;
+  };
+  const bwSpeed = bandwidth.speed > 0 ? ` · ${formatBW(bandwidth.speed)}/s` : "";
 
   return (
     <AnimatePresence>
@@ -1447,7 +1470,11 @@ function StatusBar({ visible, leftOffset = 12, transportMode = "auto", wispServe
           </span>
         </>
       )}
-    </motion.div>
+        <span aria-hidden="true" style={{ width: 1, height: 10, background: "rgba(255,255,255,0.1)", flexShrink: 0 }} />
+        <span style={{ display: "flex", alignItems: "center", gap: "0.2rem", fontSize: "0.55rem", letterSpacing: "0.05em", color: "rgba(255,255,255,0.5)", textShadow: "0 1px 6px rgba(0,0,0,0.9)", whiteSpace: "nowrap" }}>
+          {formatBW(bandwidth.total)} / day{bwSpeed}
+        </span>
+      </motion.div>
       )}
     </AnimatePresence>
   );
@@ -2360,6 +2387,19 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         </div>
         <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0.2rem 0 0", lineHeight: 1.5 }}>
           Show milliseconds on the clock.
+        </p>
+      </motion.section>
+
+      <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.34 }} style={{ marginBottom: "2.5rem" }}>
+        <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>status bar</p>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.4rem" }}>
+          <div onClick={() => onSettingsChange({ ...settings, statusBarEnabled: !settings.statusBarEnabled })} style={{ position: "relative", width: "36px", height: "20px", background: settings.statusBarEnabled ? "#e8e8e8" : "#222", borderRadius: "10px", cursor: "pointer", transition: "all 0.2s", flexShrink: 0 }}>
+            <motion.div animate={{ left: settings.statusBarEnabled ? "18px" : "2px" }} transition={{ type: "spring", stiffness: 500, damping: 30 }} style={{ position: "absolute", top: "2px", width: "16px", height: "16px", background: settings.statusBarEnabled ? "#0d0d0d" : "#555", borderRadius: "50%" }} />
+          </div>
+          <span style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.45)" }}>{settings.statusBarEnabled ? "On" : "Off"}</span>
+        </div>
+        <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0.2rem 0 0", lineHeight: 1.5 }}>
+          Show the connection and bandwidth monitor at the bottom-left of the screen.
         </p>
       </motion.section>
       </div>
@@ -3545,6 +3585,171 @@ function DownloadsPage({ onNavigate }: { onNavigate: (url: string) => void }) {
   );
 }
 
+// ─── Extensions management page ─────────────────────────────────────────────
+
+function ExtensionsPage({ extensions, onToggle, onDelete, onInstall, onReload, onClose }: {
+  extensions: Extension[];
+  onToggle: (id: string, enabled: boolean) => void;
+  onDelete: (id: string) => void;
+  onInstall: (file: File) => Promise<void>;
+  onReload: () => void;
+  onClose: () => void;
+}) {
+  const [installing, setInstalling] = useState(false);
+
+  const builtin = extensions.filter(e => e.builtin);
+  const userInstalled = extensions.filter(e => !e.builtin);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -10 }}
+      style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif" }}
+    >
+      <div style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--t-border-light)", display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
+        <Blocks size={18} style={{ opacity: 0.8 }} />
+        <h2 style={{ margin: 0, fontSize: "0.85rem", fontWeight: 600, color: "var(--t-text)", flex: 1, letterSpacing: "0.01em" }}>Extensions</h2>
+        <button
+          onClick={onClose}
+          style={{ background: "none", border: "1px solid rgba(255,255,255,0.14)", color: "rgba(255,255,255,0.7)", borderRadius: "6px", padding: "0.3rem 0.6rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+        >
+          Back to browsing
+        </button>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem" }}>
+        {/* Built-in extensions (disabled by default) */}
+        <div style={{ marginBottom: "1.5rem" }}>
+          <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "0.6rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>Built-in extensions</h3>
+          {builtin.length === 0 ? (
+            <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>None installed.</p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+              {builtin.map(ext => (
+                <div key={ext.id} style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.65rem 0.75rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
+                  <div style={{ width: 34, height: 34, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
+                    title={ext.name}>
+                    <Blocks size={14} style={{ color: ext.enabled ? "var(--t-accent)" : "var(--t-text-muted)" }} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}
+                      title={ext.name}>
+                      {ext.name}
+                      <span style={{ fontSize: "0.6rem", opacity: 0.5, marginLeft: "0.25rem" }}>{ext.version}</span>
+                    </div>
+                    <p style={{ margin: "2px 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{ext.description}</p>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", cursor: "pointer", margin: 0, fontSize: "0.6rem", color: "rgba(255,255,255,0.7)" }}>
+                      <input
+                        type="checkbox"
+                        checked={ext.enabled}
+                        onChange={(e) => onToggle(ext.id, e.target.checked)}
+                        style={{ accentColor: "var(--t-accent)" }}
+                      />
+                      <span style={{ opacity: ext.enabled ? 1 : 0.5 }}>Enabled</span>
+                    </label>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onDelete(ext.id); }}
+                      style={{ background: "none", border: "none", color: "rgba(255,100,100,0.6)", cursor: "pointer", padding: "0.2rem", borderRadius: "4px", fontSize: "0.6rem" }}
+                      onMouseEnter={e => e.currentTarget.style.color = "rgba(255,100,100,0.9)"}
+                      onMouseLeave={e => e.currentTarget.style.color = "rgba(255,100,100,0.6)"}
+                    >Delete</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* User-installed extensions */}
+        <div style={{ marginBottom: "1.5rem" }}>
+          <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "0.6rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>Installed extensions</h3>
+          {userInstalled.length === 0 ? (
+            <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No user-installed extensions.</p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+              {userInstalled.map(ext => (
+                <div key={ext.id} style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.65rem 0.75rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
+                  <div style={{ width: 34, height: 34, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
+                    title={ext.name}>
+                    {ext.icon ? <img src={ext.icon} alt="" width={18} height={18} style={{ borderRadius: 4, objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} /> : <Blocks size={14} style={{ color: ext.enabled ? "var(--t-accent)" : "var(--t-text-muted)" }} />}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}
+                      title={ext.name}>
+                      {ext.name}
+                      <span style={{ fontSize: "0.6rem", opacity: 0.5, marginLeft: "0.25rem" }}>{ext.version}</span>
+                    </div>
+                    <p style={{ margin: "2px 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{ext.description}</p>
+                    {ext.sourceFile && (
+                      <span style={{ fontSize: "0.55rem", letterSpacing: "0.05em", textTransform: "uppercase", color: "rgba(255,255,255,0.35)", marginTop: "4px", display: "block" }}>
+                        From {ext.sourceFile}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: "0.35rem", cursor: "pointer", margin: 0, fontSize: "0.6rem", color: "rgba(255,255,255,0.7)" }}>
+                      <input
+                        type="checkbox"
+                        checked={ext.enabled}
+                        onChange={(e) => onToggle(ext.id, e.target.checked)}
+                        style={{ accentColor: "var(--t-accent)" }}
+                      />
+                      <span style={{ opacity: ext.enabled ? 1 : 0.5 }}>Enabled</span>
+                    </label>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onDelete(ext.id); }}
+                      style={{ background: "none", border: "none", color: "rgba(255,100,100,0.6)", cursor: "pointer", padding: "0.2rem", borderRadius: "4px", fontSize: "0.6rem" }}
+                      onMouseEnter={e => e.currentTarget.style.color = "rgba(255,100,100,0.9)"}
+                      onMouseLeave={e => e.currentTarget.style.color = "rgba(255,100,100,0.6)"}
+                    >Delete</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Install extension */}
+        <div style={{ borderTop: "1px solid var(--t-border-light)", paddingTop: "1rem" }}>
+          <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "0.6rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>Install extension</h3>
+          <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.65rem", color: "var(--t-text-muted)", lineHeight: 1.4 }}>
+            Drag a Chrome extension <code style={{ color: "var(--t-accent)" }}>.crx</code> or <code style={{ color: "var(--t-accent)" }}>.zip</code> file here, or click to browse.
+            Unstable will patch it automatically so it runs safely inside the proxy.
+          </p>
+          <label
+            style={{ display: "block", cursor: "pointer", border: "2px dashed rgba(255,255,255,0.14)", borderRadius: "10px", padding: "1.5rem", textAlign: "center", background: "var(--t-bg-secondary)", transition: "all 0.2s" }}
+            onMouseEnter={e => e.currentTarget.style.borderColor = "rgba(255,255,255,0.4)"}
+            onMouseLeave={e => e.currentTarget.style.borderColor = "rgba(255,255,255,0.14)"}
+          >
+            <input
+              type="file"
+              accept=".crx,.zip"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  setInstalling(true);
+                  onInstall(file).then(() => setInstalling(false), () => setInstalling(false));
+                }
+              }}
+              style={{ display: "none" }}
+            />
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.4rem" }}>
+              <Plus size={20} style={{ opacity: 0.5 }} />
+              <span style={{ fontSize: "0.7rem", color: "var(--t-text)" }}>Choose a .crx or .zip file</span>
+            </div>
+          </label>
+          {installing && (
+            <p style={{ margin: "0.5rem 0 0 0", fontSize: "0.65rem", color: "var(--t-accent)" }}>Installing extension…</p>
+          )}
+        </div>
+      </div>
+    </motion.div>
+  );
+}
+
 // ─── Split pane header ────────────────────────────────────────────────────────
 
 /** Height of the split pane header bar; the keep-alive stage lays tabs out to match. */
@@ -3895,7 +4100,7 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
       onClick={onActivate} onMouseDown={e => { if (e.button === 1) { e.preventDefault(); onClose(); } }} onContextMenu={e => { e.preventDefault(); closePreview(); ctxOpenRef.current = true; setCtxPos({ x: e.clientX, y: e.clientY }); setCtxOpen(true); }}
       onMouseEnter={() => { setHovered(true); if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current); hoverTimerRef.current = setTimeout(openPreview, 500); }}
       onMouseLeave={() => { setHovered(false); closePreview(); }}
-      style={{ display: "flex", alignItems: "center", justifyContent: pinned ? "center" : "flex-start", gap: pinned ? 0 : "0.4rem", padding: pinned ? 0 : "0 0.5rem 0 0.7rem", height: "100%", cursor: "pointer", background: isActive ? (tab.incognito ? "#14121a" : "#111") : hovered ? "#0f0f0f" : "transparent", borderRight: "1px solid #1a1a1a", width: pinned ? 44 : 160, flexShrink: 0, transition: "background 0.1s", position: "relative", overflow: "hidden" }}
+      style={{ display: "flex", alignItems: "center", justifyContent: pinned ? "center" : "flex-start", gap: pinned ? 0 : "0.4rem", padding: pinned ? 0 : "0 0.5rem 0 0.7rem", height: "100%", cursor: "pointer", background: isActive ? "#111" : hovered ? "#0f0f0f" : "transparent", borderRight: "1px solid #1a1a1a", width: pinned ? 44 : 160, flexShrink: 0, transition: "background 0.1s", position: "relative", overflow: "hidden" }}
     >
       <div style={{ width: 14, height: 14, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
         {tab.loading ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: "linear" }} style={{ width: 10, height: 10, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.2)", borderTopColor: "rgba(255,255,255,0.6)" }} />
@@ -3904,7 +4109,6 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
         }
       </div>
       {!pinned && <motion.span layout style={{ flex: 1, fontSize: "0.7rem", color: isActive ? "#e0e0e0" : "rgba(255,255,255,0.35)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", letterSpacing: "0.01em" }}>{label}</motion.span>}
-      {!pinned && tab.incognito && <EyeOff size={10} style={{ flexShrink: 0, opacity: 0.5 }} />}
       {!pinned && tab.muted && <VolumeX size={11} style={{ flexShrink: 0, opacity: 0.55 }} />}
       {!pinned && <motion.button whileHover={{ scale: 1.2 }} whileTap={{ scale: 0.8 }} onClick={e => { e.stopPropagation(); onClose(); }} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.22)", cursor: "pointer", padding: "1px 3px", display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1, borderRadius: "10px", flexShrink: 0 }}
         onMouseEnter={e => (e.currentTarget).style.color = "#e8e8e8"}
@@ -3991,6 +4195,9 @@ function CollapsedSidebar({
   sidebarSites,
   pinnedTabsToSidebar,
   frontendOnly = false,
+  extensionsOpen = false,
+  onExtensionsToggle,
+  onExtensionsRect,
 }: {
   activeUrl: string;
   onNavigate: (url: string) => void;
@@ -4009,9 +4216,24 @@ function CollapsedSidebar({
   pinnedTabsToSidebar?: boolean;
   /** Static frontend-only build: hide account/AI/chat entries. */
   frontendOnly?: boolean;
+  /** Whether the extensions popup is currently open (for selection styling). */
+  extensionsOpen?: boolean;
+  /** Opens/closes the extensions popup. */
+  onExtensionsToggle?: () => void;
+  /** Reports the Extensions button's screen rect for popup anchoring. */
+  onExtensionsRect?: (rect: { top: number; left: number; width: number; height: number }) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const sidebarW = 56;
+  const extBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const el = extBtnRef.current;
+    if (el && onExtensionsRect) {
+      const r = el.getBoundingClientRect();
+      onExtensionsRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+    }
+  }, [extensionsOpen, expanded, onExtensionsRect]);
 
   useEffect(() => { setExpanded(false); }, [verticalTabs]);
 
@@ -4037,6 +4259,7 @@ function CollapsedSidebar({
       { label: "Chat", url: "unstable://chat", icon: MessageCircle },
     ]),
     ...siteItems,
+    { label: "Extensions", url: "unstable://extensions", icon: Blocks },
     { label: "Settings", url: "unstable://settings", icon: Settings },
   ];
 
@@ -4175,22 +4398,24 @@ function CollapsedSidebar({
           <div style={{ display: "flex", flexDirection: "column", alignItems: expanded ? "stretch" : "center", gap: "0.55rem", padding: expanded ? "0 0.4rem" : 0 }}>
             {middle.filter(i => !i.hidden).map(({ label, url, icon: Icon, external }) => {
               const active = isActive(url);
+              const isExtensions = url === "unstable://extensions";
               const s = expanded ? linkBtn : iconBtn;
               const brandColor = url.includes("open.spotify.com") ? "#1DB954" : null;
               return (
                 <motion.button
                   key={url}
+                  ref={isExtensions ? extBtnRef : undefined}
                   whileTap={{ scale: 0.96 }}
-                  onClick={() => (external ? onOpenLink?.(url) : onNavigate(url))}
+                  onClick={() => { if (isExtensions) { onExtensionsToggle?.(); } else if (external) { onOpenLink?.(url); } else { onNavigate(url); } }}
                   data-tooltip={label} aria-label={label}
                   style={{
                     ...s,
-                    background: active ? "#101010" : "none",
-                    borderColor: active ? "#1f1f1f" : "transparent",
-                    color: active ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)",
+                    background: active || extensionsOpen ? "#101010" : "none",
+                    borderColor: active || extensionsOpen ? "#1f1f1f" : "transparent",
+                    color: active || extensionsOpen ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)",
                   }}
                   onMouseEnter={e => { if (!active) { (e.currentTarget as HTMLButtonElement).style.background = "#0f0f0f"; (e.currentTarget as HTMLButtonElement).style.color = brandColor ?? "rgba(255,255,255,0.55)"; (e.currentTarget as HTMLButtonElement).style.borderColor = "#1b1b1b"; } }}
-                  onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = active ? "#101010" : "none"; (e.currentTarget as HTMLButtonElement).style.color = active ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)"; (e.currentTarget as HTMLButtonElement).style.borderColor = active ? "#1f1f1f" : "transparent"; }}
+                  onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = active || extensionsOpen ? "#101010" : "none"; (e.currentTarget as HTMLButtonElement).style.color = active || extensionsOpen ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)"; (e.currentTarget as HTMLButtonElement).style.borderColor = active || extensionsOpen ? "#1f1f1f" : "transparent"; }}
                 >
                   <Icon size={18} />
                   {expanded && label}
@@ -4235,21 +4460,23 @@ function CollapsedSidebar({
             )}
             {middle.filter(i => !i.hidden).map(({ label, url, icon: Icon, external }) => {
               const active = isActive(url);
+              const isExtensions = url === "unstable://extensions";
               const brandColor = url.includes("open.spotify.com") ? "#1DB954" : null;
               return (
                 <motion.button
                   key={url}
+                  ref={isExtensions ? extBtnRef : undefined}
                   whileTap={{ scale: 0.96 }}
-                  onClick={() => (external ? onOpenLink?.(url) : onNavigate(url))}
+                  onClick={() => { if (isExtensions) { onExtensionsToggle?.(); } else if (external) { onOpenLink?.(url); } else { onNavigate(url); } }}
                   data-tooltip={label} aria-label={label}
                   style={{
                     ...iconBtn,
-                    background: active ? "#101010" : "none",
-                    borderColor: active ? "#1f1f1f" : "transparent",
-                    color: active ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)",
+                    background: active || extensionsOpen ? "#101010" : "none",
+                    borderColor: active || extensionsOpen ? "#1f1f1f" : "transparent",
+                    color: active || extensionsOpen ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)",
                   }}
                   onMouseEnter={e => { if (!active) { (e.currentTarget as HTMLButtonElement).style.background = "#0f0f0f"; (e.currentTarget as HTMLButtonElement).style.color = brandColor ?? "rgba(255,255,255,0.55)"; (e.currentTarget as HTMLButtonElement).style.borderColor = "#1b1b1b"; } }}
-                  onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = active ? "#101010" : "none"; (e.currentTarget as HTMLButtonElement).style.color = active ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)"; (e.currentTarget as HTMLButtonElement).style.borderColor = active ? "#1f1f1f" : "transparent"; }}
+                  onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = active || extensionsOpen ? "#101010" : "none"; (e.currentTarget as HTMLButtonElement).style.color = active || extensionsOpen ? "rgba(255,255,255,0.7)" : "rgba(255,255,255,0.28)"; (e.currentTarget as HTMLButtonElement).style.borderColor = active || extensionsOpen ? "#1f1f1f" : "transparent"; }}
                 >
                   <Icon size={18} />
                 </motion.button>
@@ -4657,6 +4884,22 @@ function BrowserApp({
   const [authPrompt, setAuthPrompt] = useState<{ url: string; tabId: string; feature: string } | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
   const [adblockCount, setAdblockCount] = useState(0);
+  // ─── Alt+K Command Palette ─────────────────────────────────────────────────
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteQuery, setCommandPaletteQuery] = useState("");
+  // ─── Bandwidth monitor (Superhuman-inspired) ──────────────────────────────
+  const [bandwidth, setBandwidth] = useState<{ day: string; total: number; session: number; speed: number }>(() => {
+    try {
+      const raw = localStorage.getItem("unstable_bandwidth");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.day && parsed.day === new Date().toISOString().slice(0, 10)) {
+          return { day: parsed.day, total: parsed.total || 0, session: 0, speed: 0 };
+        }
+      }
+    } catch { /* ignore */ }
+    return { day: new Date().toISOString().slice(0, 10), total: 0, session: 0, speed: 0 };
+  });
   const [split, setSplit] = useState<{ other: string; ratio: number; direction: "horizontal" | "vertical" } | null>(() => {
     try {
       const raw = localStorage.getItem("unstable_split");
@@ -4706,6 +4949,11 @@ function BrowserApp({
 
   const [fullscreen, setFullscreen] = useState(false);
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [extensionsOpen, setExtensionsOpen] = useState(false);
+  const [extensions, setExtensions] = useState<Extension[]>([]);
+  const [extensionsLoading, setExtensionsLoading] = useState(true);
+  const [manageExtensionsOpen, setManageExtensionsOpen] = useState(false);
+  const extensionsRect = useRef<{ top: number; left: number; width: number; height: number } | null>(null);
   const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
     try { return localStorage.getItem(WELCOME_KEY) !== "1"; } catch { return true; }
   });
@@ -4716,6 +4964,23 @@ function BrowserApp({
   const downloadsPanelRef = useRef<HTMLDivElement>(null);
   const toolMenuRef = useRef<HTMLDivElement>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
+
+  const commands = useMemo(() => [
+    { id: "ai-chat", title: "AI Chat", shortcut: "unstable://ai", action: () => handleNavigate("unstable://ai") },
+    { id: "settings", title: "Settings", shortcut: "unstable://settings", action: () => handleNavigate("unstable://settings") },
+    { id: "profile", title: "Profile", shortcut: "unstable://profile", action: () => handleNavigate("unstable://profile") },
+    { id: "history", title: "History", shortcut: "unstable://history", action: () => handleNavigate("unstable://history") },
+    { id: "bookmarks", title: "Bookmarks", shortcut: "unstable://bookmarks", action: () => handleNavigate("unstable://bookmarks") },
+    { id: "downloads", title: "Download Manager", shortcut: "Downloads Panel", action: () => setDownloadsPanelOpen(true) },
+    { id: "split", title: "Split Current Tab", shortcut: "Split", action: () => handleSplitActive() },
+    { id: "fullscreen", title: "Toggle Fullscreen", shortcut: "Fullscreen", action: () => setFullscreen(f => !f) },
+  ], [handleNavigate, setDownloadsPanelOpen, handleSplitActive, setFullscreen]);
+
+  const filteredCommands = useMemo(() => {
+    const q = commandPaletteQuery.toLowerCase().trim();
+    if (!q) return commands;
+    return commands.filter(c => c.title.toLowerCase().includes(q) || c.shortcut.toLowerCase().includes(q));
+  }, [commandPaletteQuery, commands]);
   const [qrCopied, setQrCopied] = useState(false);
   const qrCopyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [pendingPerm, setPendingPerm] = useState<{ id: string; permission: string; origin: string } | null>(null);
@@ -5060,6 +5325,12 @@ function BrowserApp({
           if (!transfer || !(e.data.chunk instanceof ArrayBuffer)) return;
           transfer.chunks.push(e.data.chunk);
           transfer.received += e.data.chunk.byteLength;
+          // Bandwidth tracking: add bytes transferred this chunk.
+          const bwDay = new Date().toISOString().slice(0, 10);
+          setBandwidth(prev => {
+            const next = prev.day === bwDay ? prev : { day: bwDay, total: 0, session: 0, speed: 0 };
+            return { ...next, total: next.total + e.data.chunk.byteLength, session: next.session + e.data.chunk.byteLength, speed: next.speed };
+          });
           if (now - transfer.lastUpdate > 200) {
             const elapsed = (now - transfer.lastTime) / 1000;
             const speed = elapsed > 0 ? Math.round((transfer.received - transfer.lastBytes) / elapsed) : 0;
@@ -5152,6 +5423,27 @@ function BrowserApp({
     const t = setTimeout(() => saveSettings(settings), 300);
     return () => clearTimeout(t);
   }, [settings]);
+  // Persist bandwidth to localStorage and recompute speed every second.
+  const lastSessionBytes = useRef<number | null>(null);
+  const lastSpeedTime = useRef<number>(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => {
+      setBandwidth(prev => {
+        const day = new Date().toISOString().slice(0, 10);
+        const next = prev.day === day ? prev : { day, total: 0, session: 0, speed: 0 };
+        try { localStorage.setItem("unstable_bandwidth", JSON.stringify(next)); } catch { /* ignore */ }
+        const now = Date.now();
+        const elapsed = (now - lastSpeedTime.current) / 1000;
+        const speed = elapsed > 0 && lastSessionBytes.current != null
+          ? Math.round((next.session - lastSessionBytes.current) / elapsed)
+          : 0;
+        lastSessionBytes.current = next.session;
+        lastSpeedTime.current = now;
+        return { ...next, speed };
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
   useEffect(() => {
     const t = setTimeout(() => saveTabs(tabs, activeTabId), 300);
     return () => clearTimeout(t);
@@ -5466,6 +5758,14 @@ function BrowserApp({
     function handleKey(e: KeyboardEvent) {
       const combo = buildCombo(e);
 
+      // Alt+K opens the command palette (avoids Ctrl+K which browsers use for focus/find)
+      if (combo === "Alt+K") {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        setCommandPaletteQuery("");
+        return;
+      }
+
       // Ctrl+L / Cmd+L always focuses URL bar (works even in inputs)
       if (combo === "Ctrl+L" || combo === "Meta+L") {
         e.preventDefault();
@@ -5724,7 +6024,46 @@ function BrowserApp({
     setActiveTabId(tab.id);
     tabAbortRefs.current[tab.id] = new AbortController();
   }
-  function handleNewIncognitoTab() { setSplit(null); const tab = makeTab("", true); setTabs(prev => [...prev, tab]); setActiveTabId(tab.id); }
+  async function loadExtensions() {
+    setExtensionsLoading(true);
+    try { setExtensions(await getExtensions()); } finally { setExtensionsLoading(false); }
+  }
+
+  async function handleToggleExtension(id: string, enabled: boolean) {
+    await toggleExtension(id, enabled);
+    setExtensions(prev => prev.map(e => e.id === id ? { ...e, enabled } : e));
+  }
+
+  async function handleDeleteExtension(id: string) {
+    await removeExtension(id);
+    setExtensions(prev => prev.filter(e => e.id !== id));
+  }
+
+  async function handleInstallExtension(file: File): Promise<void> {
+    const arrayBuffer = await file.arrayBuffer();
+    const { patched, manifest, error } = await patchExtensionArchive(arrayBuffer, file.name);
+    if (error) {
+      alert(error); // toast would be nicer; keep it simple for now
+      return;
+    }
+    const ext: Extension = {
+      id: `ext-${crypto.randomUUID()}`,
+      name: manifest.name || file.name.replace(/\.(crx|zip)$/i, ""),
+      version: manifest.version || "1.0.0",
+      description: manifest.description || "",
+      icon: manifest.icons?.slice(-1)[0]?.url,
+      enabled: true,
+      installed: true,
+      builtin: false,
+      entryPoint: undefined,
+      sourceFile: file.name,
+      permissions: manifest.permissions || [],
+      installedAt: Date.now(),
+    };
+    await saveExtension(ext);
+    setExtensions(prev => [ext, ...prev]);
+  }
+
   function completeWelcome(choices: WelcomeChoices | null) {
     try { localStorage.setItem(WELCOME_KEY, "1"); } catch { /* ignore */ }
     if (choices) {
@@ -6072,6 +6411,7 @@ function BrowserApp({
     if (tab.url === "unstable://history") return <HistoryPage onNavigate={u => handleNavigate(u, tab.id)} />;
     if (tab.url === "unstable://bookmarks") return <BookmarksPage onNavigate={u => handleNavigate(u, tab.id)} />;
     if (tab.url === "unstable://downloads") return <DownloadsPage onNavigate={u => handleNavigate(u, tab.id)} />;
+    if (tab.url === "unstable://extensions") return <ExtensionsPage extensions={extensions} onToggle={handleToggleExtension} onDelete={handleDeleteExtension} onInstall={handleInstallExtension} onReload={loadExtensions} onClose={() => handleNavigate("unstable://newtab", activeTabId)} />;
     if (tab.url === "unstable://releases") return (
       <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Releases...</div>}>
         <ReleasesPage />
@@ -6121,7 +6461,7 @@ function BrowserApp({
                 : liveHrefRaw;
               const historyUrl = liveHref || tab.url;
               const favicon = tab.favicon || undefined;
-              if (title && historyUrl && isProxyPath(historyUrl) && !tab.incognito) {
+              if (title && historyUrl && isProxyPath(historyUrl)) {
                 const originalUrl = decodeProxyUrl(historyUrl);
                 addHistory(originalUrl || historyUrl, title, favicon).catch(() => {});
               }
@@ -6240,8 +6580,7 @@ function BrowserApp({
           </div>
           )}
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.2rem", padding: "0.3rem 0.55rem", background: activeTab?.incognito ? "#14121a" : "var(--t-bg)", borderBottom: "1px solid #1a1a1a", flexShrink: 0 }}>
-            {activeTab?.incognito && <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", padding: "0 0.4rem 0 0", borderRight: "1px solid #2a2a2a", marginRight: "0.15rem" }}><EyeOff size={11} style={{ opacity: 0.5 }} /><span style={{ fontSize: "0.55rem", color: "rgba(255,255,255,0.3)", letterSpacing: "0.08em", textTransform: "uppercase" }}>incognito</span></div>}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.2rem", padding: "0.3rem 0.55rem", background: "var(--t-bg)", borderBottom: "1px solid #1a1a1a", flexShrink: 0 }}>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleBack} disabled={!canBack} style={canBack ? btn : btnOff} {...hov(canBack)} data-tooltip="Back" aria-label="Back"><ArrowLeft size={16} /></motion.button>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleForward} disabled={!canForward} style={canForward ? btn : btnOff} {...hov(canForward)} data-tooltip="Forward" aria-label="Forward"><ArrowRight size={16} /></motion.button>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleReload} style={btn} {...hov(true)} data-tooltip="Reload" aria-label="Reload"><RotateCw size={16} /></motion.button>
@@ -6324,7 +6663,6 @@ function BrowserApp({
                       return <motion.button whileHover={hasIframe ? { background: "#1a1a1a" } : {}} onClick={() => { setToolMenuOpen(false); if (hasIframe) toggleDevTools(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: dtColor, fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: hasIframe ? "pointer" : "not-allowed", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><Wrench size={12} style={{ opacity: 0.7, flexShrink: 0 }} />{devToolsOpen[activeTabId] ? "Close DevTools" : hasIframe ? "DevTools" : "DevTools (open a web page)"}</motion.button>;
                     })()}
                     <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setToolMenuOpen(false); handleOpenInNewTab(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><ExternalLink size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Open in new tab</motion.button>
-                    <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setToolMenuOpen(false); handleNewIncognitoTab(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><EyeOff size={12} style={{ opacity: 0.7, flexShrink: 0 }} />New incognito tab</motion.button>
                     <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setToolMenuOpen(false); handleNavigate("unstable://history"); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><HistoryIcon size={12} style={{ opacity: 0.7, flexShrink: 0 }} />History</motion.button>
                     <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setToolMenuOpen(false); handleNavigate("unstable://bookmarks"); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><Bookmark size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Bookmarks</motion.button>
                     <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setToolMenuOpen(false); setDownloadsPanelOpen(true); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><Download size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Download manager</motion.button>
@@ -6399,7 +6737,76 @@ function BrowserApp({
             sidebarSites={settings.sidebarSites}
             pinnedTabsToSidebar={settings.pinnedTabsToSidebar}
             frontendOnly={frontendOnly}
+            extensionsOpen={extensionsOpen}
+            onExtensionsRect={rect => { extensionsRect.current = rect; }}
+            onExtensionsToggle={() => setExtensionsOpen(o => !o)}
           />
+        )}
+
+        {/* Extensions popup — anchored to the Extensions icon */}
+        {extensionsOpen && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.8, y: -10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.8, y: -10 }}
+            transition={{ type: "spring", stiffness: 400, damping: 25 }}
+            style={{
+              position: "fixed",
+              top: extensionsRect.current ? extensionsRect.current.top + extensionsRect.current.height + 6 : 6,
+              left: extensionsRect.current ? extensionsRect.current.left : 60,
+              zIndex: 5000,
+              background: "#111",
+              border: "1px solid #222",
+              borderRadius: "10px",
+              boxShadow: "0 16px 48px rgba(0,0,0,0.7)",
+              width: 300,
+              padding: "0.75rem",
+              fontFamily: "'Space Grotesk', sans-serif",
+              color: "#e8e8e8",
+            }}
+          >
+            <div style={{ paddingBottom: "0.5rem", borderBottom: "1px solid #222", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <Blocks size={16} style={{ opacity: 0.8 }} />
+              <span style={{ fontSize: "0.75rem", fontWeight: 600, letterSpacing: "0.02em" }}>Extensions</span>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+              {extensions.map(ext => (
+                <div key={ext.id} style={{ display: "flex", alignItems: "center", gap: "0.6rem", padding: "0.5rem", borderRadius: "6px", cursor: "pointer", background: ext.enabled ? "rgba(100,100,255,0.08)" : "none", border: "1px solid transparent" }}
+                  onMouseEnter={e => { e.currentTarget.style.background = ext.enabled ? "rgba(100,100,255,0.14)" : "#161616"; e.currentTarget.style.borderColor = "rgba(100,100,255,0.3)"; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = ext.enabled ? "rgba(100,100,255,0.08)" : "none"; e.currentTarget.style.borderColor = "transparent"; }}
+                >
+                  <div style={{ width: 26, height: 26, borderRadius: 5, background: "#161616", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                    <Blocks size={12} style={{ color: ext.enabled ? "#7c83ff" : "rgba(255,255,255,0.4)" }} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: "0.7rem", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ext.name}</div>
+                    <div style={{ fontSize: "0.58rem", color: "rgba(255,255,255,0.5)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ext.version}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={ext.enabled}
+                    onChange={(e) => { handleToggleExtension(ext.id, e.target.checked); }}
+                    style={{ accentColor: "#7c83ff", width: 16, height: 16 }}
+                  />
+                </div>
+              ))}
+              {extensions.length === 0 && (
+                <div style={{ padding: "0.75rem", fontSize: "0.68rem", color: "rgba(255,255,255,0.5)", textAlign: "center" }}>
+                  No extensions installed.
+                </div>
+              )}
+            </div>
+            <div style={{ marginTop: "0.5rem", paddingTop: "0.5rem", borderTop: "1px solid #222" }}>
+              <button
+                onClick={() => { setExtensionsOpen(false); handleNavigate("unstable://extensions", activeTabId); }}
+                style={{ width: "100%", background: "none", border: "1px solid #333", color: "#e8e8e8", borderRadius: "6px", padding: "0.35rem", fontSize: "0.65rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif", textAlign: "left" }}
+                onMouseEnter={e => e.currentTarget.style.background = "#161616"}
+                onMouseLeave={e => e.currentTarget.style.background = "none"}
+              >
+                Manage extensions…
+              </button>
+            </div>
+          </motion.div>
         )}
 
         <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
@@ -6490,7 +6897,23 @@ function BrowserApp({
         </div>
       </div>
 
-      <StatusBar visible={false} leftOffset={fullscreen ? 12 : 68} transportMode={settings.transportMode} wispServer={settings.wispServer} settings={settings} />
+      <StatusBar visible={settings.statusBarEnabled} leftOffset={fullscreen ? 12 : 68} transportMode={settings.transportMode} wispServer={settings.wispServer} settings={settings} bandwidth={{ total: bandwidth.total, speed: bandwidth.speed }} />
+
+      {/* Alt+K Command Palette */}
+      <CommandDialog open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
+        <CommandInput placeholder="Command…" value={commandPaletteQuery} onValueChange={setCommandPaletteQuery} autoFocus />
+        <CommandList>
+          <CommandEmpty>No commands found.</CommandEmpty>
+          <CommandGroup>
+            {filteredCommands.map(cmd => (
+              <CommandItem key={cmd.id} onSelect={() => { setCommandPaletteOpen(false); cmd.action(); }}>
+                {cmd.title}
+                <CommandShortcut>{cmd.shortcut}</CommandShortcut>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>
 
       <AnimatePresence>
         {pendingPerm && (

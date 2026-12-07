@@ -9,7 +9,8 @@
 ALTER TABLE profiles 
 ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT '',
 ADD COLUMN IF NOT EXISTS avatar_url TEXT DEFAULT '',
-ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
+ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW(),
+ADD COLUMN IF NOT EXISTS shortcuts JSONB DEFAULT '{}';
 
 CREATE INDEX IF NOT EXISTS idx_profiles_created_at ON profiles(created_at DESC);
 
@@ -133,5 +134,6 @@ CREATE POLICY "Users can delete their own feedback" ON ai_chat_feedback
 -- DONE! Now enable Realtime on these tables:
 -- 1. Go to Database → Replication in Supabase console
 -- 2. Add these tables: dm_messages, dm_conversations, friendships, ai_chat_feedback
--- This enables real-time updates for chat and friend notifications
+-- 3. Or run SQL: ALTER PUBLICATION supabase_realtime ADD TABLE profiles, dm_messages, dm_conversations, friendships, ai_chat_feedback;
+-- This enables real-time updates for chat, friend notifications, and shortcut sync
 -- ═══════════════════════════════════════════════════════════════════════════════
