@@ -17,13 +17,13 @@ async function isGateRequired(): Promise<boolean> {
       const data = (await res.json().catch(() => null)) as { required?: boolean } | null;
       if (data && typeof data.required === "boolean") return data.required;
       // Non-JSON (or error) response: this host has no password backend, which
-      // is the frontend-only deployment path.
+      // is the frontend-only deployment path — no password is required.
       if (!res.ok) return false;
-    } catch { /* timeout or network error: try again */ }
+    } catch { /* timeout or network error: try again with a larger budget */ }
   }
-  // Backend unreachable: preserve frontend-only mode instead of locking the app
-  // behind a password it cannot verify.
-  return false;
+  // Backend unreachable: fail closed. We cannot confirm whether a password is
+  // required, so lock the gate until the backend can be reached.
+  return true;
 }
 
 // POST /api/auth/check -> 200 ok | 401 wrong

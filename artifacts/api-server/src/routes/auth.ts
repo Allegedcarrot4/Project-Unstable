@@ -102,7 +102,7 @@ const authRoute: FastifyPluginAsync = async (app) => {
 
   app.post("/auth/check", async (req, reply) => {
     const { password } = (req.body as any) ?? {};
-    const clientIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown";
+    const clientIp = req.ip || "unknown";
 
     if (!expectedHash) {
       return reply.send({ ok: true, required: false });
@@ -233,7 +233,7 @@ const authRoute: FastifyPluginAsync = async (app) => {
       return reply.status(503).send({ error: "Sign-in is not available right now." });
     }
 
-    const clientIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown";
+    const clientIp = req.ip || "unknown";
     const perIp = checkSignInRateLimit(`ip:${clientIp}`, SIGN_IN_MAX_PER_IP);
     const perUsername = checkSignInRateLimit(`username:${username}`, SIGN_IN_MAX_PER_USERNAME);
     const blocked = !perIp.allowed ? perIp : !perUsername.allowed ? perUsername : null;

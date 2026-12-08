@@ -189,7 +189,7 @@ const aiRoute: FastifyPluginAsync = async (app) => {
       return reply.status(401).send({ error: "Sign in to use Unstable AI." });
     }
 
-    const clientIp = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown";
+    const clientIp = req.ip || "unknown";
     const rateLimit = checkRateLimit(clientIp);
 
     reply.header("X-RateLimit-Limit", RATE_LIMIT_MAX);
@@ -241,9 +241,9 @@ const aiRoute: FastifyPluginAsync = async (app) => {
       charged = true;
     } catch (err) {
       if (isMissingQuotaStorage(err)) {
-        // Deploying before the schema is applied must not take AI offline; log it
-        // loudly and fall back to the per-IP rate limit only.
-        logger.error({ err }, "AI quota storage is missing; AI is running without a credit limit. Apply the AI credit schema in Supabase");
+        // Fail closed: never spend AI credits when quota storage is missing.
+        logger.error({ err }, "AI quota storage is missing; rejecting request until the AI credit schema is applied in Supabase");
+        return reply.status(503).send({ error: "AI credits are not configured on this server.", quota: null });
       } else {
         logger.error({ err }, "Failed to spend AI credits");
         return reply.status(502).send({ error: "Unable to check AI credits right now." });

@@ -33,11 +33,11 @@ const httpsAgent = new https.Agent({
   timeout: 30000,
 });
 
-export const bare1 = createBareServer("/api/cdn/",  { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare2 = createBareServer("/api/cdn2/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare3 = createBareServer("/api/cdn3/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare4 = createBareServer("/api/cdn4/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare5 = createBareServer("/api/cdn5/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare1 = createBareServer("/api/cdn/",  { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare2 = createBareServer("/api/cdn2/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare3 = createBareServer("/api/cdn3/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare4 = createBareServer("/api/cdn4/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare5 = createBareServer("/api/cdn5/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
 export const bares = [bare1, bare2, bare3, bare4, bare5];
 
 type WispHandler = (req: IncomingMessage, socket: any, head?: Buffer) => void;
@@ -127,7 +127,11 @@ await app.register(fastifyCompress, {
 await app.register(fastifyCors, {
   origin: (origin, callback) => {
     const allowed = (process.env.CORS_ORIGINS || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-    if (!origin || allowed.length === 0) return callback(null, true);
+    // Default-deny: only origins listed in CORS_ORIGINS are allowed. When the
+    // variable is unset there is no fallback to "*", so the API is not
+    // exposed to arbitrary cross-origin callers.
+    if (allowed.length === 0) return callback(new Error("Not allowed by CORS"), false);
+    if (!origin) return callback(new Error("Not allowed by CORS"), false);
     if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
       return callback(null, true);
     }

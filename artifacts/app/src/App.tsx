@@ -87,7 +87,7 @@ interface KeyShortcuts {
   closeTab: string; newTab: string; addShortcut: string;
 }
 
-type ProxyEngine = "auto" | "uv" | "scramjet";
+type ProxyEngine = "auto" | "uv" | "scramjet" | "scramjet-v3";
 type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift";
 type ThemeId = "dark" | "midnight" | "ocean" | "sunset" | "cyberpunk" | "matrix" | "tuff";
 
@@ -2524,11 +2524,11 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>proxy engine</p>
         <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Choose which rewriting engine handles proxied pages. Auto tries Scramjet first, falls back to Ultraviolet.
+          Choose which rewriting engine handles proxied pages. Auto tries Scramjet v3 first, then v2, then Ultraviolet.
         </p>
         <div style={{ display: "flex", gap: "0.5rem" }}>
-          {(["auto", "scramjet", "uv"] as ProxyEngine[]).map(id => {
-            const labels: Record<ProxyEngine, string> = { auto: "Auto", scramjet: "Scramjet", uv: "Ultraviolet" };
+          {(["auto", "scramjet-v3", "scramjet", "uv"] as ProxyEngine[]).map(id => {
+            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Scramjet (v3)", scramjet: "Scramjet (v2)", uv: "Ultraviolet" };
             const active = settings.proxyEngine === id;
             return (
               <motion.button
@@ -2701,10 +2701,10 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         <motion.textarea
           value={Object.entries(settings.siteEngineOverrides).map(([k, v]) => `${k}=${v}`).join("\n")}
           onChange={e => {
-            const overrides: Record<string, "uv" | "scramjet"> = {};
+            const overrides: Record<string, ProxyEngine> = {};
             for (const line of e.target.value.split("\n")) {
-              const m = line.trim().match(/^(.+?)=(uv|scramjet)$/i);
-              if (m) overrides[m[1].toLowerCase()] = m[2].toLowerCase() as "uv" | "scramjet";
+              const m = line.trim().match(/^(.+?)=(auto|scramjet-v3|scramjet|uv)$/i);
+              if (m) overrides[m[1].toLowerCase()] = m[2].toLowerCase() as ProxyEngine;
             }
             onSettingsChange({ ...settings, siteEngineOverrides: overrides });
           }}
@@ -5390,10 +5390,11 @@ function BrowserApp({
         if (!owned) return;
       }
       if (e.data?.type === "unstable-permission-request") {
+        const origin = e.origin;
         pendingPermResolve.current = (allowed: boolean) => {
           const iframe = iframeRefs.current[activeTabId];
           if (iframe?.contentWindow) {
-            iframe.contentWindow.postMessage({ type: "unstable-permission-response", id: e.data.id, allowed }, "*");
+            iframe.contentWindow.postMessage({ type: "unstable-permission-response", id: e.data.id, allowed }, origin);
           }
         };
         setPendingPerm({ id: e.data.id, permission: e.data.permission, origin: e.data.origin });
@@ -5404,11 +5405,16 @@ function BrowserApp({
           navRefs.current.handleNewTab();
         } else if (e.data?.action === "navigate" && e.data?.page) {
           const page = e.data.page;
-          if (page.startsWith("http://") || page.startsWith("https://")) {
-            try { if (new URL(page).origin === location.origin) return; } catch {}
+          if (page.startsWith("unstable://")) {
             navRefs.current.handleNavigate(page);
           } else {
-            navRefs.current.handleNavigate("unstable://" + page);
+            // A proxied page must not be able to force the host browser to
+            // navigate to an arbitrary external URL. Only same-origin or
+            // unstable:// targets are allowed.
+            try {
+              const parsed = new URL(page, location.origin);
+              if (parsed.origin === location.origin) navRefs.current.handleNavigate(page);
+            } catch {}
           }
         }
         return;
@@ -6552,8 +6558,8 @@ function BrowserApp({
       }}
         src={tab.url}
         style={{ width: "100%", height: "100%", border: "none", display: "block" }}
-        allow="fullscreen *;autoplay *;camera *;microphone *;payment *;clipboard-read *;clipboard-write *;encrypted-media *;gamepad *"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-presentation"
+        allow="fullscreen *;autoplay *;encrypted-media *;gamepad *"
+        sandbox="allow-scripts allow-forms allow-popups allow-modals allow-presentation"
         onLoad={() => {
           // Check if this tab's navigation was cancelled
           if (tabAbortRefs.current[tab.id]?.signal.aborted) return;
@@ -6621,7 +6627,10 @@ function BrowserApp({
           if (!current) return;
           try {
             if (current.startsWith(SCRAMJET_PREFIX)) {
-              if (settings.proxyEngine === "scramjet") { updateTab(tab.id, { loading: false }); return; }
+              const isV3 = settings.proxyEngine === "scramjet-v3";
+              if ((!isV3 && settings.proxyEngine === "scramjet") || (isV3 && scrController)) {
+                updateTab(tab.id, { loading: false }); return;
+              }
               const original = decodeProxyUrl(current);
               const uvUrl = encodeProxyUrl(original, "uv", settings);
               if (uvUrl !== current) { updateTab(tab.id, { url: uvUrl, loading: true }); return; }
@@ -6629,8 +6638,9 @@ function BrowserApp({
               if (settings.proxyEngine === "uv") { updateTab(tab.id, { loading: false }); return; }
               const original = decodeProxyUrl(current);
               if (original && original.startsWith("http")) {
+                const targetEngine = settings.proxyEngine === "scramjet-v3" ? "scramjet-v3" : "scramjet";
                 if (scrController) {
-                  const scramjetUrl = encodeProxyUrl(original, "scramjet", settings);
+                  const scramjetUrl = encodeProxyUrl(original, targetEngine, settings);
                   if (scramjetUrl !== current) { updateTab(tab.id, { url: scramjetUrl, loading: true }); return; }
                 }
                 const retryUrl = encodeProxyUrl(original, "uv", settings);

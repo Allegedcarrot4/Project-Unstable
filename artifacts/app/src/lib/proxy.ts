@@ -5,7 +5,7 @@ export const SCRAMJET_PREFIX = "/ham/";
 export const NOVA_PREFIX = "/nova/";
 export const MOONBEAM_PREFIX = "/mb/";
 
-export type ProxyEngine = "auto" | "uv" | "scramjet";
+export type ProxyEngine = "auto" | "uv" | "scramjet" | "scramjet-v3";
 export type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift" | "nova" | "moonbeam";
 
 // Nova Transport Mode - uses @nightnetwork/nova WASM LibCurl
@@ -125,11 +125,16 @@ export function encodeProxyUrl(
 ): string {
   const cleaned = stripTrackingParams(url);
   const effEngine = settings ? getEffectiveEngine(cleaned, settings) : engine;
-  const useScramjet = (effEngine === "auto" || effEngine === "scramjet") && scrController !== null;
+  const useScramjet = (effEngine === "auto" || effEngine === "scramjet" || effEngine === "scramjet-v3") && scrController !== null;
   if (useScramjet) {
+    // For explicit "scramjet-v3", require the v3 controller (has config field).
+    // For "auto"/"scramjet", accept whichever controller is active.
+    if (effEngine === "scramjet-v3" && !(scrController as any)?.config) {
+      throw new Error("Scramjet v3 controller not active");
+    }
     try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
   }
-  if (effEngine === "scramjet" && !scrController) {
+  if ((effEngine === "scramjet" || effEngine === "scramjet-v3") && !scrController) {
     throw new Error("Scramjet controller not ready");
   }
   if (window.Ultraviolet && window.__uv$config) return UV_PREFIX + window.__uv$config.encodeUrl(cleaned);
