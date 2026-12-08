@@ -6628,7 +6628,7 @@ function BrowserApp({
           try {
             if (current.startsWith(SCRAMJET_PREFIX)) {
               const isV3 = settings.proxyEngine === "scramjet-v3";
-              if ((!isV3 && settings.proxyEngine === "scramjet") || (isV3 && scrController)) {
+              if ((!isV3 && settings.proxyEngine === "scramjet") || (isV3 && scrController && (scrController as any)?.config)) {
                 updateTab(tab.id, { loading: false }); return;
               }
               const original = decodeProxyUrl(current);

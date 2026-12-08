@@ -127,12 +127,14 @@ export function encodeProxyUrl(
   const effEngine = settings ? getEffectiveEngine(cleaned, settings) : engine;
   const useScramjet = (effEngine === "auto" || effEngine === "scramjet" || effEngine === "scramjet-v3") && scrController !== null;
   if (useScramjet) {
-    // For explicit "scramjet-v3", require the v3 controller (has config field).
-    // For "auto"/"scramjet", accept whichever controller is active.
+    // v3 requires a v3 controller (has .config). If we only have a v2
+    // controller, don't hard-fail — fall through to v2/UV below so the
+    // navigation still works instead of leaving the tab on the current screen.
     if (effEngine === "scramjet-v3" && !(scrController as any)?.config) {
-      throw new Error("Scramjet v3 controller not active");
+      // fall through to v2/UV fallback
+    } else {
+      try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
     }
-    try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
   }
   if ((effEngine === "scramjet" || effEngine === "scramjet-v3") && !scrController) {
     throw new Error("Scramjet controller not ready");
