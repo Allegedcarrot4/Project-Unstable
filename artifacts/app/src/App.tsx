@@ -1098,46 +1098,42 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     // New Controller API: loads scramjet.mjs + controller.api.js, registers
     // controller.sw.js as the service worker, then creates a Controller with
     // a ProxyTransport. Falls back to v2 if v3 fails to load.
+    // Skip v3 if we already fell back to v2 on a previous load: v3's
+    // controller.sw.js claims the page then unregisters on failure, leaving
+    // no worker to control /ham/ URLs until a clean page load. On the
+    // reloaded page we go straight to v2 so s_sw.js can claim the tab.
+    const skipV3 = sessionStorage.getItem("unstable_v3_fallback_reloaded") === "1";
     let v3Ok = false;
-    try {
-      await loadScript("/scramjet.mjs");
-
-      // Register the v3 service worker for the /ham/ scope (replaces s_sw.js).
-      const swReg = await navigator.serviceWorker.register("/controller.sw.js", {
-        scope: SCRAMJET_PREFIX,
-        updateViaCache: "none",
-      });
-      const activateWaitingWorker = (reg: ServiceWorkerRegistration) => {
-        if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
-        reg.addEventListener("updatefound", () => {
-          const installing = reg.installing;
-          if (!installing) return;
-          installing.addEventListener("statechange", () => {
-            if (installing.state === "installed") installing.postMessage({ type: "SKIP_WAITING" });
-          });
-        });
-      };
-      activateWaitingWorker(swReg);
-      await navigator.serviceWorker.ready;
-
-      await loadScript("/controller.api.js");
-
-      const { Controller } = (self as any).$scramjetController;
-
-      // Build a ProxyTransport from whichever transport the settings selected.
-      let proxyTransport: any = null;
+    if (!skipV3) {
       try {
-        const transportImpl = (await import("@mercuryworkshop/epoxy-transport")) as any;
-        const TransportClass = transportImpl?.default;
-        if (TransportClass) {
-          const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
-          const transportInstance = new TransportClass({ wisp: wispUrl });
-          if (transportInstance.init) await transportInstance.init();
-          proxyTransport = transportInstance;
-        }
-      } catch {
+        await loadScript("/scramjet.mjs");
+
+        // Register the v3 service worker for the /ham/ scope (replaces s_sw.js).
+        const swReg = await navigator.serviceWorker.register("/controller.sw.js", {
+          scope: SCRAMJET_PREFIX,
+          updateViaCache: "none",
+        });
+        const activateWaitingWorker = (reg: ServiceWorkerRegistration) => {
+          if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+          reg.addEventListener("updatefound", () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (installing.state === "installed") installing.postMessage({ type: "SKIP_WAITING" });
+            });
+          });
+        };
+        activateWaitingWorker(swReg);
+        await navigator.serviceWorker.ready;
+
+        await loadScript("/controller.api.js");
+
+        const { Controller } = (self as any).$scramjetController;
+
+        // Build a ProxyTransport from whichever transport the settings selected.
+        let proxyTransport: any = null;
         try {
-          const transportImpl = (await import("@mercuryworkshop/libcurl-transport")) as any;
+          const transportImpl = (await import("@mercuryworkshop/epoxy-transport")) as any;
           const TransportClass = transportImpl?.default;
           if (TransportClass) {
             const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
@@ -1145,37 +1141,55 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
             if (transportInstance.init) await transportInstance.init();
             proxyTransport = transportInstance;
           }
-        } catch { /* no transport available */ }
+        } catch {
+          try {
+            const transportImpl = (await import("@mercuryworkshop/libcurl-transport")) as any;
+            const TransportClass = transportImpl?.default;
+            if (TransportClass) {
+              const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
+              const transportInstance = new TransportClass({ wisp: wispUrl });
+              if (transportInstance.init) await transportInstance.init();
+              proxyTransport = transportInstance;
+            }
+          } catch { /* no transport available */ }
+        }
+
+        // Actual codec functions (v3 uses real functions, not string sources).
+        const scramjetCodec = {
+          encode: (s: string) => encodeUrl(s, codecType),
+          decode: (s: string) => decodeUrl(s, codecType),
+        };
+
+        const v3Controller = new Controller({
+          serviceworker: swReg.active as ServiceWorker,
+          transport: proxyTransport,
+          config: {
+            prefix: SCRAMJET_PREFIX,
+            scramjetPath: "/scramjet.mjs",
+            injectPath: "/controller.inject.js",
+            wasmPath: "/scramjet.wasm",
+            virtualWasmPath: "scramjet.wasm.js",
+            codec: scramjetCodec,
+          },
+        });
+        await v3Controller.wait();
+        scrController = new ScramjetV3Ctrl(v3Controller);
+        v3Ok = true;
+      } catch (v3Err) {
+        console.warn("Scramjet v3 failed, falling back to v2:", v3Err);
+        // Clean up the v3 service worker so v2 can register s_sw.js.
+        try {
+          const reg = await navigator.serviceWorker.getRegistration(SCRAMJET_PREFIX);
+          if (reg) await reg.unregister();
+        } catch { /* ignore unregister failure */ }
+        // v3's controller.sw.js claimed the page; after unregistering it no
+        // worker controls /ham/ URLs, so reload once to let v2's s_sw.js take over.
+        if (!sessionStorage.getItem("unstable_v3_fallback_reloaded")) {
+          sessionStorage.setItem("unstable_v3_fallback_reloaded", "1");
+          location.reload();
+          return;
+        }
       }
-
-      // Actual codec functions (v3 uses real functions, not string sources).
-      const scramjetCodec = {
-        encode: (s: string) => encodeUrl(s, codecType),
-        decode: (s: string) => decodeUrl(s, codecType),
-      };
-
-      const v3Controller = new Controller({
-        serviceworker: swReg.active as ServiceWorker,
-        transport: proxyTransport,
-        config: {
-          prefix: SCRAMJET_PREFIX,
-          scramjetPath: "/scramjet.mjs",
-          injectPath: "/controller.inject.js",
-          wasmPath: "/scramjet.wasm",
-          virtualWasmPath: "scramjet.wasm.js",
-          codec: scramjetCodec,
-        },
-      });
-      await v3Controller.wait();
-      scrController = new ScramjetV3Ctrl(v3Controller);
-      v3Ok = true;
-    } catch (v3Err) {
-      console.warn("Scramjet v3 failed, falling back to v2:", v3Err);
-      // Clean up the v3 service worker so v2 can register s_sw.js.
-      try {
-        const reg = await navigator.serviceWorker.getRegistration(SCRAMJET_PREFIX);
-        if (reg) await reg.unregister();
-      } catch { /* ignore unregister failure */ }
     }
 
     // ─── Scramjet v2 (fallback) ────────────────────────────────────────────
