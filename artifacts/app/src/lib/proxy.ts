@@ -128,10 +128,10 @@ export function encodeProxyUrl(
   const useScramjet = (effEngine === "auto" || effEngine === "scramjet" || effEngine === "scramjet-v3") && scrController !== null;
   if (useScramjet) {
     // v3 requires a v3 controller (has .config). If we only have a v2
-    // controller, don't hard-fail — fall through to v2/UV below so the
-    // navigation still works instead of leaving the tab on the current screen.
+    // controller, use v2 encoding instead of falling through to UV — v3's
+    // init unregisters uv.sw.js so /service/ URLs would 404 on the server.
     if (effEngine === "scramjet-v3" && !(scrController as any)?.config) {
-      // fall through to v2/UV fallback
+      try { return scrController!.encodeUrl(cleaned); } catch { /* fall through to UV */ }
     } else {
       try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
     }
