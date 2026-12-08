@@ -31,7 +31,7 @@ const ReleasesPage = lazy(() => import("./components/ReleasesPage").then(m => ({
 const NotFound = lazy(() => import("./pages/not-found"));
 
 import type { CodecType } from "./lib/codec";
-import { makeCodec } from "./lib/codec";
+import { makeCodec, encodeUrl, decodeUrl } from "./lib/codec";
 import { useErrorHandler } from "./lib/errorContext";
 import { addHistory, getHistory, clearHistory, deleteHistoryEntry, searchHistory } from "./lib/history";
 import { getBookmarks, addBookmark, removeBookmark, searchBookmarks, isBookmarked } from "./lib/bookmarks";
@@ -54,6 +54,7 @@ import {
   decodeProxyUrlAdvanced,
 } from "./lib/proxy";
 import type { ScramjetCtrl } from "./lib/proxy";
+import { ScramjetV3Ctrl } from "./lib/proxy";
 import { createRelay, attachClient, getRelayStats, closeRelay } from "./lib/wisp-relay";
 import { detectSecurly } from "./lib/securly";
 import {
@@ -847,6 +848,18 @@ async function ensureScramjetDB(): Promise<void> {
   (await openScramjetDB()).close();
 }
 
+/** Loads a script by URL and resolves when it has executed. */
+function loadScript(src: string): Promise<void> {
+  if (document.querySelector(`script[src="${src}"]`)) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`script load failed: ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
 type SL = (s: ProxyState) => void;
 const statusListeners = new Set<SL>();
 let currentStatus: ProxyState = { ...defaultProxyState };
@@ -895,7 +908,18 @@ function scramjetTransportName(mode: TransportMode): TransportMode | null {
  */
 async function syncScramjetConfig(patch: { encoding?: CodecType; transport?: TransportMode }): Promise<void> {
   const controller = scrController;
-  if (!controller || typeof controller.modifyConfig !== "function") return;
+  if (!controller) return;
+  // v3 controller (ScramjetV3Ctrl): update codec directly on the wrapped controller.
+  if ((controller as any) instanceof ScramjetV3Ctrl) {
+    if (patch.encoding) {
+      const c = makeCodec(patch.encoding);
+      (controller as any).config.codec.encode = c.encode;
+      (controller as any).config.codec.decode = c.decode;
+    }
+    return;
+  }
+  // v2 controller: modifyConfig patches config and pushes to the service worker.
+  if (typeof controller.modifyConfig !== "function") return;
   const next: Record<string, unknown> = {};
   if (patch.encoding) {
     next.codec = makeCodec(patch.encoding);
@@ -1070,30 +1094,117 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   }
 
   try {
-    if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
-      await new Promise<void>((res, rej) => {
-        const s = document.createElement("script");
-        s.src = "/eggs/scramjet.all.js";
-        s.onload = () => res(); s.onerror = () => rej(new Error("scramjet.all.js load failed"));
-        document.head.appendChild(s);
+    // ─── Scramjet v3 ─────────────────────────────────────────────────────────
+    // New Controller API: loads scramjet.mjs + controller.api.js, registers
+    // controller.sw.js as the service worker, then creates a Controller with
+    // a ProxyTransport. Falls back to v2 if v3 fails to load.
+    let v3Ok = false;
+    try {
+      await loadScript("/scramjet.mjs");
+
+      // Register the v3 service worker for the /ham/ scope (replaces s_sw.js).
+      const swReg = await navigator.serviceWorker.register("/controller.sw.js", {
+        scope: SCRAMJET_PREFIX,
+        updateViaCache: "none",
       });
-    }
-    const { ScramjetController } = window.$scramjetLoadController();
-    if (!scrController) {
-      await ensureScramjetDB();
-      scrController = new ScramjetController({
-        prefix: SCRAMJET_PREFIX,
-        files: {
-          wasm: "/eggs/scramjet.wasm.wasm",
-          all: "/eggs/scramjet.all.js",
-          sync: "/eggs/scramjet.sync.js",
+      const activateWaitingWorker = (reg: ServiceWorkerRegistration) => {
+        if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        reg.addEventListener("updatefound", () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener("statechange", () => {
+            if (installing.state === "installed") installing.postMessage({ type: "SKIP_WAITING" });
+          });
+        });
+      };
+      activateWaitingWorker(swReg);
+      await navigator.serviceWorker.ready;
+
+      await loadScript("/controller.api.js");
+
+      const { Controller } = (self as any).$scramjetController;
+
+      // Build a ProxyTransport from whichever transport the settings selected.
+      let proxyTransport: any = null;
+      try {
+        const transportImpl = (await import("@mercuryworkshop/epoxy-transport")) as any;
+        const TransportClass = transportImpl?.default;
+        if (TransportClass) {
+          const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
+          const transportInstance = new TransportClass({ wisp: wispUrl });
+          if (transportInstance.init) await transportInstance.init();
+          proxyTransport = transportInstance;
+        }
+      } catch {
+        try {
+          const transportImpl = (await import("@mercuryworkshop/libcurl-transport")) as any;
+          const TransportClass = transportImpl?.default;
+          if (TransportClass) {
+            const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
+            const transportInstance = new TransportClass({ wisp: wispUrl });
+            if (transportInstance.init) await transportInstance.init();
+            proxyTransport = transportInstance;
+          }
+        } catch { /* no transport available */ }
+      }
+
+      // Actual codec functions (v3 uses real functions, not string sources).
+      const scramjetCodec = {
+        encode: (s: string) => encodeUrl(s, codecType),
+        decode: (s: string) => decodeUrl(s, codecType),
+      };
+
+      const v3Controller = new Controller({
+        serviceworker: swReg.active as ServiceWorker,
+        transport: proxyTransport,
+        config: {
+          prefix: SCRAMJET_PREFIX,
+          scramjetPath: "/scramjet.mjs",
+          injectPath: "/controller.inject.js",
+          wasmPath: "/scramjet.wasm",
+          virtualWasmPath: "scramjet.wasm.js",
+          codec: scramjetCodec,
         },
-        flags: { rewriterLogs: false, cleanErrors: false },
-        codec: makeCodec(codecType),
-        transport: transportMode,
-        encoding: codecType,
       });
-      await scrController.init();
+      await v3Controller.wait();
+      scrController = new ScramjetV3Ctrl(v3Controller);
+      v3Ok = true;
+    } catch (v3Err) {
+      console.warn("Scramjet v3 failed, falling back to v2:", v3Err);
+      // Clean up the v3 service worker so v2 can register s_sw.js.
+      try {
+        const reg = await navigator.serviceWorker.getRegistration(SCRAMJET_PREFIX);
+        if (reg) await reg.unregister();
+      } catch { /* ignore unregister failure */ }
+    }
+
+    // ─── Scramjet v2 (fallback) ────────────────────────────────────────────
+    if (!v3Ok) {
+      if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
+        await new Promise<void>((res, rej) => {
+          const s = document.createElement("script");
+          s.src = "/eggs/scramjet.all.js";
+          s.onload = () => res(); s.onerror = () => rej(new Error("scramjet.all.js load failed"));
+          document.head.appendChild(s);
+        });
+      }
+      const { ScramjetController } = window.$scramjetLoadController();
+      if (!scrController) {
+        await ensureScramjetDB();
+        scrController = new ScramjetController({
+          prefix: SCRAMJET_PREFIX,
+          files: {
+            wasm: "/eggs/scramjet.wasm.wasm",
+            all: "/eggs/scramjet.all.js",
+            sync: "/eggs/scramjet.sync.js",
+          },
+          flags: { rewriterLogs: false, cleanErrors: false },
+          codec: makeCodec(codecType),
+          transport: transportMode,
+          encoding: codecType,
+        });
+        await scrController.init();
+      }
     }
 
     try {

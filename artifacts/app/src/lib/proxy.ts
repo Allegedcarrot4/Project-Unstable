@@ -11,7 +11,12 @@ export type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift" | "nova
 // Nova Transport Mode - uses @nightnetwork/nova WASM LibCurl
 // MoonBeam Transport Mode - uses @nightnetwork/moonbeam relay for multiplexed Wisp
 
-// ScrController type for Scramjet integration
+// ScrController type for Scramjet integration (supports both v2 and v3).
+//
+// v2 ScramjetController has encodeUrl/decodeUrl/init/modifyConfig.
+// v3 Controller has no encodeUrl/decodeUrl — URL encoding is done through
+// controller.config.codec.encode/decode with the prefix prepended manually.
+// v3 also requires awaiting controller.wait() before createFrame.
 export interface ScramjetCtrl {
   init(): Promise<void>;
   encodeUrl(url: string | URL): string;
@@ -24,6 +29,44 @@ export interface ScramjetCtrl {
    * the codec or transport take effect without a reload.
    */
   modifyConfig?(patch: Record<string, unknown>): Promise<void> | void;
+  /** v3: must be awaited before createFrame. No-op on v2. */
+  wait?(): Promise<void>;
+  /** v3: exposes prefix + codec for encode/decode when encodeUrl/decodeUrl are absent. */
+  config?: {
+    prefix: string;
+    codec: { encode: (s: string) => string; decode: (s: string) => string };
+  };
+}
+
+/** v3 adapter: wraps a v3 Controller to match the ScramjetCtrl interface. */
+export class ScramjetV3Ctrl implements ScramjetCtrl {
+  config: { prefix: string; codec: { encode: (s: string) => string; decode: (s: string) => string } };
+  constructor(private controller: any) {
+    this.config = {
+      prefix: controller.config.prefix,
+      codec: controller.config.codec,
+    };
+  }
+  async init(): Promise<void> {
+    await this.controller.wait();
+  }
+  encodeUrl(url: string | URL): string {
+    const u = typeof url === "string" ? url : url.href;
+    return this.config.prefix + this.config.codec.encode(u);
+  }
+  decodeUrl(url: string | URL): string {
+    const u = typeof url === "string" ? url : url.href;
+    if (u.startsWith(this.config.prefix)) {
+      return this.config.codec.decode(u.slice(this.config.prefix.length));
+    }
+    return this.config.codec.decode(u);
+  }
+  createFrame(frame?: HTMLIFrameElement): any {
+    return this.controller.createFrame(frame);
+  }
+  async wait(): Promise<void> {
+    await this.controller.wait();
+  }
 }
 
 // Settings subset needed for proxy decisions
