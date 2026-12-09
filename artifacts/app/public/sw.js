@@ -354,13 +354,6 @@ async function handleRequest(event) {
   const reqUrl = event.request.url;
   let request = event.request;
 
-  // Scramjet proxied frames live under /ham/ and are handled by the Scramjet
-  // service worker registered at that scope. sw.js at scope / must not steal
-  // those requests — pass them through so the Scramjet SW can intercept.
-  if (reqUrl.startsWith(location.origin + "/ham/")) {
-    return fetch(request);
-  }
-
   if (isLocalApiOrNavigationRequest(reqUrl)) {
     try {
       return await fetch(request, { cache: "no-store" });
