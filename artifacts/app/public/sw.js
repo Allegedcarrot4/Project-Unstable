@@ -354,6 +354,13 @@ async function handleRequest(event) {
   const reqUrl = event.request.url;
   let request = event.request;
 
+  // Scramjet proxied frames live under /ham/ and are handled by the Scramjet
+  // service worker registered at that scope. sw.js at scope / must not steal
+  // those requests — pass them through so the Scramjet SW can intercept.
+  if (reqUrl.startsWith(location.origin + "/ham/")) {
+    return fetch(request);
+  }
+
   if (isLocalApiOrNavigationRequest(reqUrl)) {
     try {
       return await fetch(request, { cache: "no-store" });
@@ -417,8 +424,19 @@ self.addEventListener("fetch", (event) => {
 
 // Take over as soon as a new worker installs: otherwise the previous build keeps
 // proxying (and keeps its bugs) until every tab of the app is closed.
+// Do not claim scramjet-proxied frames under /ham/ — the Scramjet service
+// worker registered at that scope must control them so it can intercept
+// /ham/ proxy requests. Claiming them here steals those requests and they
+// fall through to the server and 404.
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    self.clients.matchAll({ includeUncontrolled: true }).then((clients) => {
+      const claimable = clients.filter((c) => !c.url.includes("/ham/"));
+      for (const client of claimable) {
+        client.postMessage({ type: "SW_TAKEOVER" }).catch(() => {});
+      }
+    }),
+  );
 });
 
 self.addEventListener("message", async (event) => {
