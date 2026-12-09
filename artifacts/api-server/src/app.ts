@@ -127,15 +127,28 @@ await app.register(fastifyCompress, {
 await app.register(fastifyCors, {
   origin: (origin, callback) => {
     const allowed = (process.env.CORS_ORIGINS || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-    // Default-deny: only origins listed in CORS_ORIGINS are allowed. When the
-    // variable is unset there is no fallback to "*", so the API is not
-    // exposed to arbitrary cross-origin callers.
-    if (allowed.length === 0) return callback(new Error("Not allowed by CORS"), false);
     if (!origin) return callback(new Error("Not allowed by CORS"), false);
-    if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
-      return callback(null, true);
+
+    // Explicit allowlist always wins.
+    if (allowed.length > 0) {
+      if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"), false);
     }
-    callback(new Error("Not allowed by CORS"), false);
+
+    // No CORS_ORIGINS set: default-deny except localhost dev origins. This
+    // lets the Vite dev server (default port 5173) proxy to the API without
+    // requiring CORS_ORIGINS, while blocking arbitrary cross-origin callers.
+    try {
+      const parsed = new URL(origin);
+      const isLocalhost =
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "::1";
+      if (isLocalhost) return callback(null, true);
+    } catch {}
+    return callback(new Error("Not allowed by CORS"), false);
   },
   credentials: true,
 });
