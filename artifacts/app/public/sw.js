@@ -1,6 +1,6 @@
-importScripts("uv.bundle.js");
-importScripts("uv.config.js");
-importScripts(__uv$config.sw || "uv.sw.js");
+importScripts("proxy.bundle.js");
+importScripts("proxy.config.js");
+importScripts(__uv$config.sw || "proxy.sw.js");
 importScripts("cookie-store.js");
 
 const uv = new UVServiceWorker();
@@ -179,7 +179,7 @@ async function reportDownloadToClients(url, response) {
 
 function isBareRequest(url) { return url.includes("/api/cdn"); }
 
-function isUvRequest(url) { return url.includes("/service/"); }
+function isUvRequest(url) { return url.includes("/y/"); }
 
 async function attachCookiesToBareRequest(request) {
   const bareUrl = request.headers.get("x-bare-url");
@@ -340,7 +340,7 @@ function isLocalApiOrNavigationRequest(url) {
       p.startsWith("/return") ||
       p.startsWith("/eggs/") ||
       p.startsWith("/sw.js") ||
-      p.startsWith("/uv.sw.js") ||
+      p.startsWith("/proxy.sw.js") ||
       p.startsWith("/engine-sw2.js") ||
       p.startsWith("/inject.js") ||
       p.startsWith("/manifest.json")

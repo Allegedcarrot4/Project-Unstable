@@ -1,6 +1,6 @@
 // ─── Proxy utility functions extracted from App.tsx ───────────────────────────
 
-export const UV_PREFIX = "/service/";
+export const UV_PREFIX = "/y/";
 export const SCRAMJET_PREFIX = "/x/";
 export const NOVA_PREFIX = "/nova/";
 export const MOONBEAM_PREFIX = "/mb/";
@@ -129,7 +129,7 @@ export function encodeProxyUrl(
   if (useScramjet) {
     // v3 requires a v3 controller (has .config). If we only have a v2
     // controller, use v2 encoding instead of falling through to UV — v3's
-    // init unregisters uv.sw.js so /service/ URLs would 404 on the server.
+    // init unregisters uv.sw.js so /y/ URLs would 404 on the server.
     if (effEngine === "scramjet-v3" && !(scrController as any)?.config) {
       try { return scrController!.encodeUrl(cleaned); } catch { /* fall through to UV */ }
     } else {

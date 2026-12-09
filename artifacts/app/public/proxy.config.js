@@ -31,15 +31,15 @@ const codecs = { xor: { encode: xorEncode, decode: xorDecode }, base64: { encode
 function setCodec(type) { activeCodec = type; }
 
 self.__uv$config = {
-  prefix: "/service/",
+  prefix: "/y/",
   bare: "/api/cdn/",
   encodeUrl: function(s) { return codecs[activeCodec].encode(s); },
   decodeUrl: function(s) { return codecs[activeCodec].decode(s); },
-  handler: "/uv.handler.js",
-  client: "/uv.client.js",
-  bundle: "/uv.bundle.js",
-  config: "/uv.config.js",
-  sw: "/uv.sw.js",
+  handler: "/proxy.handler.js",
+  client: "/proxy.client.js",
+  bundle: "/proxy.bundle.js",
+  config: "/proxy.config.js",
+  sw: "/proxy.sw.js",
 };
 
 self.__uv$setCodec = setCodec;

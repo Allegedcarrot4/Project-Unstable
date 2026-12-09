@@ -280,7 +280,7 @@ interface AppAuthContext {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const ACCOUNT_BOOT_TIMEOUT_MS = 4000;
-const UV_PREFIX = "/service/";
+const UV_PREFIX = "/y/";
 const SCRAMJET_PREFIX = "/x/";
 const SHORTCUTS_KEY = "unstable_shortcuts";
 const SETTINGS_KEY = "unstable_settings";
@@ -1068,7 +1068,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   try {
     if (!swRegistered) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      for (const r of regs) { if (r.active?.scriptURL?.includes("uv.sw.js")) await r.unregister(); }
+      for (const r of regs) { if (r.active?.scriptURL?.includes("proxy.sw.js")) await r.unregister(); }
       const swReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       // A freshly installed worker otherwise waits for every tab to close, so a
       // proxy fix stays inactive across reloads. Ask it to take over instead.
@@ -1841,7 +1841,7 @@ function AccountAuthScreen({
 
 function CreditsPage() {
   const items = [
-    ["Ultraviolet", "web proxy engine"], ["primary", "web proxy engine (primary)"],
+    ["Ultraviolet", "web proxy engine"], ["scramjet", "web proxy engine (scramjet)"],
     ["bare-mux", "transport multiplexer"], ["libcurl-transport", "libcurl + Wisp transport"],
     ["bare-server-node", "bare proxy backend"], ["bare-as-module3", "bare transport module"],
     ["wisp-js", "Wisp server"], ["React", "frontend library"],
@@ -2536,11 +2536,11 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>proxy engine</p>
         <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Choose which rewriting engine handles proxied pages. Auto tries the primary engine first, then secondary, then Ultraviolet.
+          Choose which rewriting engine handles proxied pages. Auto tries the scramjet engine first, then secondary, then Ultraviolet.
         </p>
         <div style={{ display: "flex", gap: "0.5rem" }}>
           {(["auto", "scramjet-v3", "scramjet", "uv"] as ProxyEngine[]).map(id => {
-            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Primary (v3)", scramjet: "Primary (v2)", uv: "Ultraviolet" };
+            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Scramjet (v3)", scramjet: "Scramjet (v2)", uv: "Ultraviolet" };
             const active = settings.proxyEngine === id;
             return (
               <motion.button
@@ -2720,7 +2720,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
             }
             onSettingsChange({ ...settings, siteEngineOverrides: overrides });
           }}
-          placeholder={"example.com=primary-v3\nads.example.com=uv"}
+          placeholder={"example.com=scramjet-v3\nads.example.com=uv"}
           style={{ ...inputBase, minHeight: "60px", resize: "vertical", fontFamily: "monospace", fontSize: "0.65rem" }}
           whileFocus={{ borderColor: "#555" }}
         />
@@ -4979,7 +4979,7 @@ function BrowserApp({
   // renders the home UI instead of the 404 page while the address bar keeps
   // the CDN .svg URL. Normal deployments fall back to the real pathname.
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
-  const isProxyPagePath = pathname.startsWith("/x/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
+  const isProxyPagePath = pathname.startsWith("/x/") || pathname.startsWith("/y/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
   if (pathname !== "/" && !isProxyPagePath) {
     return <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}><NotFound /></Suspense>;
   }
@@ -5298,7 +5298,7 @@ function BrowserApp({
   // ─── Proxied downloads ─────────────────────────────────────────────────────
   // The bytes have to come from inside the proxied frame: only that frame's
   // service worker can resolve a proxy URL, so `fetch` from this window 404s on
-  // /x/ and /service/. The app registers the download, asks the frame to stream
+  // /x/ and /y/. The app registers the download, asks the frame to stream
   // it, reassembles the chunks and hands the file to the host browser.
   const frameTransfers = useRef(new Map<string, {
     chunks: BlobPart[];
@@ -5799,7 +5799,7 @@ function BrowserApp({
     msg("ADBLOCK", { enabled: settings.adblockEnabled });
     msg("CODEC", { type: settings.codec });
     // The page's own copy of the UV config is what encodeProxyUrl() uses for
-    // /service/ URLs, and it tracks the codec separately from the worker. Set
+    // /y/ URLs, and it tracks the codec separately from the worker. Set
     // it here too, otherwise the URL codec setting only reached the worker.
     (window as unknown as { __uv$setCodec?: (type: string) => void }).__uv$setCodec?.(settings.codec);
   }, [settings.adblockEnabled, settings.codec]);
