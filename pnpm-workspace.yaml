@@ -29,7 +29,7 @@ catalog:
   zod: ^3.25.76
 allowBuilds:
   '@mercuryworkshop/scramjet': true
-  '@mercuryworkshop/scramjet@https://github.com/MercuryWorkshop/scramjet/releases/download/latest/mercuryworkshop-scramjet-3.0.0-alpha.1.tgz': set this to true or false
+  '@mercuryworkshop/scramjet@https://github.com/MercuryWorkshop/scramjet/releases/download/latest/mercuryworkshop-scramjet-3.0.0-alpha.1.tgz': true
   bufferutil: true
   esbuild: set this to true or false
   ttf2woff2: set this to true or false
