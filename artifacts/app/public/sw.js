@@ -341,7 +341,7 @@ function isLocalApiOrNavigationRequest(url) {
       p.startsWith("/eggs/") ||
       p.startsWith("/sw.js") ||
       p.startsWith("/uv.sw.js") ||
-      p.startsWith("/s_sw.js") ||
+      p.startsWith("/engine-sw2.js") ||
       p.startsWith("/inject.js") ||
       p.startsWith("/manifest.json")
     );
@@ -418,9 +418,9 @@ self.addEventListener("fetch", (event) => {
 // Take over as soon as a new worker installs: otherwise the previous build keeps
 // proxying (and keeps its bugs) until every tab of the app is closed.
 // Do NOT call clients.claim() — it claims ALL same-origin clients including
-// scramjet proxied frames under /ham/, which must be controlled by the
-// Scramjet service worker registered at the more specific /ham/ scope.
-// New pages are still picked up automatically by scope matching; /ham/ frames
+// Proxied frames under /x/, which must be controlled by the
+// Scramjet service worker registered at the more specific /x/ scope.
+// New pages are still picked up automatically by scope matching; /x/ frames
 // are left to the Scramjet SW's own claim().
 self.addEventListener("activate", (event) => {
   event.waitUntil(Promise.resolve());

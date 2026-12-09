@@ -281,7 +281,7 @@ interface AppAuthContext {
 
 const ACCOUNT_BOOT_TIMEOUT_MS = 4000;
 const UV_PREFIX = "/service/";
-const SCRAMJET_PREFIX = "/ham/";
+const SCRAMJET_PREFIX = "/x/";
 const SHORTCUTS_KEY = "unstable_shortcuts";
 const SETTINGS_KEY = "unstable_settings";
 const PANIC_URL_KEY = "unstable_panic_url";
@@ -805,11 +805,10 @@ let swRegistered = false;
 let bareConn: any = null;
 let scrController: ScramjetCtrl | null = null;
 
-/**
- * Scramjet owns the `$scramjet` database and creates its object stores from an
+/* The proxy engine owns the `$x` database and creates its object stores from an
  * upgrade handler at version 1. Anything else that opens the same name/version
  * first (the PSL cache below, or a reload racing the controller) creates an
- * empty version-1 database instead, so Scramjet's upgrade never runs and every
+ * empty version-1 database instead, so the engine's upgrade never runs and every
  * proxied request fails with "object store not found". Create the full schema
  * here, and drop a storeless database so it can be rebuilt.
  */
@@ -817,7 +816,7 @@ const SCRAMJET_STORES = ["config", "cookies", "redirectTrackers", "referrerPolic
 
 function openScramjetDB(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open("$scramjet", 1);
+    const req = indexedDB.open("$x", 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       for (const store of SCRAMJET_STORES) {
@@ -839,7 +838,7 @@ async function ensureScramjetDB(): Promise<void> {
   // be rebuilt; if another tab still holds a connection the delete stays queued
   // and the next load finishes the job.
   const deleted = await new Promise<boolean>((resolve) => {
-    const del = indexedDB.deleteDatabase("$scramjet");
+    const del = indexedDB.deleteDatabase("$x");
     del.onsuccess = () => resolve(true);
     del.onerror = () => resolve(false);
     del.onblocked = () => resolve(false);
@@ -1095,21 +1094,21 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
 
   try {
     // ─── Scramjet v3 ─────────────────────────────────────────────────────────
-    // New Controller API: loads scramjet.mjs + controller.api.js, registers
-    // controller.sw.js as the service worker, then creates a Controller with
+    // New Controller API: loads engine.mjs + engine.api.js, registers
+    // engine.sw.js as the service worker, then creates a Controller with
     // a ProxyTransport. Falls back to v2 if v3 fails to load.
     // Skip v3 if we already fell back to v2 on a previous load: v3's
-    // controller.sw.js claims the page then unregisters on failure, leaving
-    // no worker to control /ham/ URLs until a clean page load. On the
-    // reloaded page we go straight to v2 so s_sw.js can claim the tab.
+    // engine.sw.js claims the page then unregisters on failure, leaving
+    // no worker to control /x/ URLs until a clean page load. On the
+    // reloaded page we go straight to v2 so engine-sw2.js can claim the tab.
     const skipV3 = sessionStorage.getItem("unstable_v3_fallback_reloaded") === "1";
     let v3Ok = false;
     if (!skipV3) {
       try {
-        await loadScript("/scramjet.mjs");
+        await loadScript("/engine.mjs");
 
-        // Register the v3 service worker for the /ham/ scope (replaces s_sw.js).
-        const swReg = await navigator.serviceWorker.register("/controller.sw.js", {
+        // Register the v3 service worker for the /x/ scope.
+        const swReg = await navigator.serviceWorker.register("/engine.sw.js", {
           scope: SCRAMJET_PREFIX,
           updateViaCache: "none",
         });
@@ -1126,7 +1125,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
         activateWaitingWorker(swReg);
         await navigator.serviceWorker.ready;
 
-        await loadScript("/controller.api.js");
+        await loadScript("/engine.api.js");
 
         const { Controller } = (self as any).$scramjetController;
 
@@ -1165,9 +1164,9 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
           transport: proxyTransport,
           config: {
             prefix: SCRAMJET_PREFIX,
-            scramjetPath: "/scramjet.mjs",
-            injectPath: "/controller.inject.js",
-            wasmPath: "/scramjet.wasm",
+            scramjetPath: "/engine.mjs",
+            injectPath: "/engine.inject.js",
+            wasmPath: "/engine.wasm",
             virtualWasmPath: "scramjet.wasm.js",
             codec: scramjetCodec,
           },
@@ -1177,13 +1176,13 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
         v3Ok = true;
       } catch (v3Err) {
         console.warn("Scramjet v3 failed, falling back to v2:", v3Err);
-        // Clean up the v3 service worker so v2 can register s_sw.js.
+        // Clean up the v3 service worker so v2 can register engine-sw2.js.
         try {
           const reg = await navigator.serviceWorker.getRegistration(SCRAMJET_PREFIX);
           if (reg) await reg.unregister();
         } catch { /* ignore unregister failure */ }
-        // v3's controller.sw.js claimed the page; after unregistering it no
-        // worker controls /ham/ URLs, so reload once to let v2's s_sw.js take over.
+        // v3's engine.sw.js claimed the page; after unregistering it no
+        // worker controls /x/ URLs, so reload once to let v2's engine-sw2.js take over.
         if (!sessionStorage.getItem("unstable_v3_fallback_reloaded")) {
           sessionStorage.setItem("unstable_v3_fallback_reloaded", "1");
           location.reload();
@@ -1192,7 +1191,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       }
     }
 
-    // ─── Scramjet v2 (fallback) ────────────────────────────────────────────
+    // ─── Engine v2 (fallback) ────────────────────────────────────────────
     if (!v3Ok) {
       if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
         await new Promise<void>((res, rej) => {
@@ -1202,7 +1201,6 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
           document.head.appendChild(s);
         });
       }
-      const { ScramjetController } = window.$scramjetLoadController();
       if (!scrController) {
         await ensureScramjetDB();
         scrController = new ScramjetController({
@@ -1224,7 +1222,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     try {
       const PSL_KEY = "publicSuffixList";
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open("$scramjet", 1);
+        const req = indexedDB.open("$x", 1);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
@@ -1255,7 +1253,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     }
 
     try {
-      const reg = await navigator.serviceWorker.register("/s_sw.js", {
+      const reg = await navigator.serviceWorker.register("/engine-sw2.js", {
         scope: SCRAMJET_PREFIX,
         updateViaCache: "none",
       });
@@ -1273,7 +1271,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       reg.addEventListener("updatefound", () => activateWorker(reg.installing));
 
       // Do not report Scramjet as ready until the worker actually controls
-      // /ham/. A tab opened during registration would otherwise load /ham/…
+      // /x/. A tab opened during registration would otherwise load /x/…
       // from the network (404/SPA HTML) instead of through Scramjet.
       if (!reg.active) {
         await new Promise<void>((resolve) => {
@@ -1843,7 +1841,7 @@ function AccountAuthScreen({
 
 function CreditsPage() {
   const items = [
-    ["Ultraviolet", "web proxy engine"], ["Scramjet", "web proxy engine (primary)"],
+    ["Ultraviolet", "web proxy engine"], ["primary", "web proxy engine (primary)"],
     ["bare-mux", "transport multiplexer"], ["libcurl-transport", "libcurl + Wisp transport"],
     ["bare-server-node", "bare proxy backend"], ["bare-as-module3", "bare transport module"],
     ["wisp-js", "Wisp server"], ["React", "frontend library"],
@@ -2538,11 +2536,11 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>proxy engine</p>
         <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Choose which rewriting engine handles proxied pages. Auto tries Scramjet v3 first, then v2, then Ultraviolet.
+          Choose which rewriting engine handles proxied pages. Auto tries the primary engine first, then secondary, then Ultraviolet.
         </p>
         <div style={{ display: "flex", gap: "0.5rem" }}>
           {(["auto", "scramjet-v3", "scramjet", "uv"] as ProxyEngine[]).map(id => {
-            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Scramjet (v3)", scramjet: "Scramjet (v2)", uv: "Ultraviolet" };
+            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Primary (v3)", scramjet: "Primary (v2)", uv: "Ultraviolet" };
             const active = settings.proxyEngine === id;
             return (
               <motion.button
@@ -2722,7 +2720,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
             }
             onSettingsChange({ ...settings, siteEngineOverrides: overrides });
           }}
-          placeholder={"example.com=scramjet\nads.example.com=uv"}
+          placeholder={"example.com=primary-v3\nads.example.com=uv"}
           style={{ ...inputBase, minHeight: "60px", resize: "vertical", fontFamily: "monospace", fontSize: "0.65rem" }}
           whileFocus={{ borderColor: "#555" }}
         />
@@ -4981,7 +4979,7 @@ function BrowserApp({
   // renders the home UI instead of the 404 page while the address bar keeps
   // the CDN .svg URL. Normal deployments fall back to the real pathname.
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
-  const isProxyPagePath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
+  const isProxyPagePath = pathname.startsWith("/x/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
   if (pathname !== "/" && !isProxyPagePath) {
     return <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}><NotFound /></Suspense>;
   }
@@ -5165,7 +5163,7 @@ function BrowserApp({
       const doc = iframe.contentDocument;
       if (!win || !doc) return;
       // `location.href` is absolute, but tab URLs and history entries are
-      // same-origin paths ("/ham/…"). Strip our own origin so decodeProxyUrl
+      // same-origin paths ("/x/…"). Strip our own origin so decodeProxyUrl
       // recognises the proxy prefix.
       const rawHref = win.location.href || "";
       liveHref = rawHref.startsWith(location.origin)
@@ -5300,7 +5298,7 @@ function BrowserApp({
   // ─── Proxied downloads ─────────────────────────────────────────────────────
   // The bytes have to come from inside the proxied frame: only that frame's
   // service worker can resolve a proxy URL, so `fetch` from this window 404s on
-  // /ham/ and /service/. The app registers the download, asks the frame to stream
+  // /x/ and /service/. The app registers the download, asks the frame to stream
   // it, reassembles the chunks and hands the file to the host browser.
   const frameTransfers = useRef(new Map<string, {
     chunks: BlobPart[];

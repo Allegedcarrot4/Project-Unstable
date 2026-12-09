@@ -1,7 +1,7 @@
 // ─── Proxy utility functions extracted from App.tsx ───────────────────────────
 
 export const UV_PREFIX = "/service/";
-export const SCRAMJET_PREFIX = "/ham/";
+export const SCRAMJET_PREFIX = "/x/";
 export const NOVA_PREFIX = "/nova/";
 export const MOONBEAM_PREFIX = "/mb/";
 
@@ -151,7 +151,7 @@ export function decodeProxyUrl(url: string, scrController?: ScramjetCtrl | null)
       }
       // Controller not ready yet (e.g. session restore on first paint) — the
       // default scramjet codec is plain encodeURIComponent, so decode directly
-      // instead of leaking the raw /ham/... path into the URL bar.
+      // instead of leaking the raw /x/... path into the URL bar.
       const encoded = url.slice(SCRAMJET_PREFIX.length);
       return decodeURIComponent(encoded);
     }
