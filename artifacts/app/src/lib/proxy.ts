@@ -1,11 +1,11 @@
 // ─── Proxy utility functions extracted from App.tsx ───────────────────────────
 
-export const UV_PREFIX = "/y/";
-export const SCRAMJET_PREFIX = "/x/";
+export const UV_PREFIX = "/service/";
+export const SCRAMJET_PREFIX = "/ham/";
 export const NOVA_PREFIX = "/nova/";
 export const MOONBEAM_PREFIX = "/mb/";
 
-export type ProxyEngine = "auto" | "uv" | "scramjet" | "scramjet-v3";
+export type ProxyEngine = "auto" | "uv" | "scramjet";
 export type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift" | "nova" | "moonbeam";
 
 // Nova Transport Mode - uses @nightnetwork/nova WASM LibCurl
@@ -36,37 +36,6 @@ export interface ScramjetCtrl {
     prefix: string;
     codec: { encode: (s: string) => string; decode: (s: string) => string };
   };
-}
-
-/** v3 adapter: wraps a v3 Controller to match the ScramjetCtrl interface. */
-export class ScramjetV3Ctrl implements ScramjetCtrl {
-  config: { prefix: string; codec: { encode: (s: string) => string; decode: (s: string) => string } };
-  constructor(private controller: any) {
-    this.config = {
-      prefix: controller.config.prefix,
-      codec: controller.config.codec,
-    };
-  }
-  async init(): Promise<void> {
-    await this.controller.wait();
-  }
-  encodeUrl(url: string | URL): string {
-    const u = typeof url === "string" ? url : url.href;
-    return this.config.prefix + this.config.codec.encode(u);
-  }
-  decodeUrl(url: string | URL): string {
-    const u = typeof url === "string" ? url : url.href;
-    if (u.startsWith(this.config.prefix)) {
-      return this.config.codec.decode(u.slice(this.config.prefix.length));
-    }
-    return this.config.codec.decode(u);
-  }
-  createFrame(frame?: HTMLIFrameElement): any {
-    return this.controller.createFrame(frame);
-  }
-  async wait(): Promise<void> {
-    await this.controller.wait();
-  }
 }
 
 // Settings subset needed for proxy decisions
@@ -125,19 +94,17 @@ export function encodeProxyUrl(
 ): string {
   const cleaned = stripTrackingParams(url);
   const effEngine = settings ? getEffectiveEngine(cleaned, settings) : engine;
-  const useScramjet = (effEngine === "auto" || effEngine === "scramjet" || effEngine === "scramjet-v3") && scrController !== null;
+  const useScramjet = (effEngine === "auto" || effEngine === "scramjet") && scrController !== null;
   if (useScramjet) {
-    // v3 requires a v3 controller (has .config). If we only have a v2
-    // controller, use v2 encoding instead of falling through to UV — v3's
-    // init unregisters proxy.sw.js so /y/ URLs would 404 on the server.
-    if (effEngine === "scramjet-v3" && !(scrController as any)?.config) {
-      try { return scrController!.encodeUrl(cleaned); } catch { /* fall through to UV */ }
-    } else {
-      try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
-    }
+    try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
   }
-  if ((effEngine === "scramjet" || effEngine === "scramjet-v3") && !scrController) {
-    throw new Error("Scramjet controller not ready");
+  if (effEngine === "scramjet" && !scrController) {
+    // Scramjet not ready (failed to load or still initializing): fall through to
+    // UV instead of throwing. Throwing kills navigation silently — the caller
+    // catches it, resets loading, and never changes the tab URL — so the user
+    // sees nothing happen. UV (/service/) is served by the UV service worker in
+    // sw.js, so navigation stays functional.
+    return UV_PREFIX + encodeURIComponent(cleaned);
   }
   if (window.Ultraviolet && window.__uv$config) return UV_PREFIX + window.__uv$config.encodeUrl(cleaned);
   return UV_PREFIX + encodeURIComponent(cleaned);
@@ -151,7 +118,7 @@ export function decodeProxyUrl(url: string, scrController?: ScramjetCtrl | null)
       }
       // Controller not ready yet (e.g. session restore on first paint) — the
       // default scramjet codec is plain encodeURIComponent, so decode directly
-      // instead of leaking the raw /x/... path into the URL bar.
+      // instead of leaking the raw /ham/... path into the URL bar.
       const encoded = url.slice(SCRAMJET_PREFIX.length);
       return decodeURIComponent(encoded);
     }

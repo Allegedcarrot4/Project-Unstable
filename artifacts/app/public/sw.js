@@ -1,6 +1,6 @@
-importScripts("proxy.bundle.js");
-importScripts("proxy.config.js");
-importScripts(__uv$config.sw || "proxy.sw.js");
+importScripts("uv.bundle.js");
+importScripts("uv.config.js");
+importScripts(__uv$config.sw || "uv.sw.js");
 importScripts("cookie-store.js");
 
 const uv = new UVServiceWorker();
@@ -179,7 +179,7 @@ async function reportDownloadToClients(url, response) {
 
 function isBareRequest(url) { return url.includes("/api/cdn"); }
 
-function isUvRequest(url) { return url.includes("/y/"); }
+function isUvRequest(url) { return url.includes("/service/"); }
 
 async function attachCookiesToBareRequest(request) {
   const bareUrl = request.headers.get("x-bare-url");
@@ -340,8 +340,8 @@ function isLocalApiOrNavigationRequest(url) {
       p.startsWith("/return") ||
       p.startsWith("/eggs/") ||
       p.startsWith("/sw.js") ||
-      p.startsWith("/proxy.sw.js") ||
-      p.startsWith("/engine-sw2.js") ||
+      p.startsWith("/uv.sw.js") ||
+      p.startsWith("/s_sw.js") ||
       p.startsWith("/inject.js") ||
       p.startsWith("/manifest.json")
     );
@@ -418,9 +418,9 @@ self.addEventListener("fetch", (event) => {
 // Take over as soon as a new worker installs: otherwise the previous build keeps
 // proxying (and keeps its bugs) until every tab of the app is closed.
 // Do NOT call clients.claim() — it claims ALL same-origin clients including
-// Proxied frames under /x/, which must be controlled by the
-// Scramjet service worker registered at the more specific /x/ scope.
-// New pages are still picked up automatically by scope matching; /x/ frames
+// Proxied frames under /ham/, which must be controlled by the
+// Scramjet service worker registered at the more specific /ham/ scope.
+// New pages are still picked up automatically by scope matching; /ham/ frames
 // are left to the Scramjet SW's own claim().
 self.addEventListener("activate", (event) => {
   event.waitUntil(Promise.resolve());

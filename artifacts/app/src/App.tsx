@@ -54,7 +54,6 @@ import {
   decodeProxyUrlAdvanced,
 } from "./lib/proxy";
 import type { ScramjetCtrl } from "./lib/proxy";
-import { ScramjetV3Ctrl } from "./lib/proxy";
 import { createRelay, attachClient, getRelayStats, closeRelay } from "./lib/wisp-relay";
 import { detectSecurly } from "./lib/securly";
 import {
@@ -87,7 +86,7 @@ interface KeyShortcuts {
   closeTab: string; newTab: string; addShortcut: string;
 }
 
-type ProxyEngine = "auto" | "uv" | "scramjet" | "scramjet-v3";
+type ProxyEngine = "auto" | "uv" | "scramjet";
 type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift";
 type ThemeId = "dark" | "midnight" | "ocean" | "sunset" | "cyberpunk" | "matrix" | "tuff";
 
@@ -280,8 +279,8 @@ interface AppAuthContext {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const ACCOUNT_BOOT_TIMEOUT_MS = 4000;
-const UV_PREFIX = "/y/";
-const SCRAMJET_PREFIX = "/x/";
+const UV_PREFIX = "/service/";
+const SCRAMJET_PREFIX = "/ham/";
 const SHORTCUTS_KEY = "unstable_shortcuts";
 const SETTINGS_KEY = "unstable_settings";
 const PANIC_URL_KEY = "unstable_panic_url";
@@ -907,18 +906,7 @@ function scramjetTransportName(mode: TransportMode): TransportMode | null {
  */
 async function syncScramjetConfig(patch: { encoding?: CodecType; transport?: TransportMode }): Promise<void> {
   const controller = scrController;
-  if (!controller) return;
-  // v3 controller (ScramjetV3Ctrl): update codec directly on the wrapped controller.
-  if ((controller as any) instanceof ScramjetV3Ctrl) {
-    if (patch.encoding) {
-      const c = makeCodec(patch.encoding);
-      (controller as any).config.codec.encode = c.encode;
-      (controller as any).config.codec.decode = c.decode;
-    }
-    return;
-  }
-  // v2 controller: modifyConfig patches config and pushes to the service worker.
-  if (typeof controller.modifyConfig !== "function") return;
+  if (!controller || typeof controller.modifyConfig !== "function") return;
   const next: Record<string, unknown> = {};
   if (patch.encoding) {
     next.codec = makeCodec(patch.encoding);
@@ -1068,7 +1056,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   try {
     if (!swRegistered) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      for (const r of regs) { if (r.active?.scriptURL?.includes("proxy.sw.js")) await r.unregister(); }
+      for (const r of regs) { if (r.active?.scriptURL?.includes("controller.sw.js")) await r.unregister(); }
       const swReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       // A freshly installed worker otherwise waits for every tab to close, so a
       // proxy fix stays inactive across reloads. Ask it to take over instead.
@@ -1093,130 +1081,31 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   }
 
   try {
-    // ─── Scramjet v3 ─────────────────────────────────────────────────────────
-    // New Controller API: loads engine.mjs + engine.api.js, registers
-    // engine.sw.js as the service worker, then creates a Controller with
-    // a ProxyTransport. Falls back to v2 if v3 fails to load.
-    // Skip v3 if we already fell back to v2 on a previous load: v3's
-    // engine.sw.js claims the page then unregisters on failure, leaving
-    // no worker to control /x/ URLs until a clean page load. On the
-    // reloaded page we go straight to v2 so engine-sw2.js can claim the tab.
-    const skipV3 = sessionStorage.getItem("unstable_v3_fallback_reloaded") === "1";
-    let v3Ok = false;
-    if (!skipV3) {
-      try {
-        await loadScript("/engine.mjs");
-
-        // Register the v3 service worker for the /x/ scope.
-        const swReg = await navigator.serviceWorker.register("/engine.sw.js", {
-          scope: SCRAMJET_PREFIX,
-          updateViaCache: "none",
-        });
-        const activateWaitingWorker = (reg: ServiceWorkerRegistration) => {
-          if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
-          reg.addEventListener("updatefound", () => {
-            const installing = reg.installing;
-            if (!installing) return;
-            installing.addEventListener("statechange", () => {
-              if (installing.state === "installed") installing.postMessage({ type: "SKIP_WAITING" });
-            });
-          });
-        };
-        activateWaitingWorker(swReg);
-        await navigator.serviceWorker.ready;
-
-        await loadScript("/engine.api.js");
-
-        const { Controller } = (self as any).$scramjetController;
-
-        // Build a ProxyTransport from whichever transport the settings selected.
-        let proxyTransport: any = null;
-        try {
-          const transportImpl = (await import("@mercuryworkshop/epoxy-transport")) as any;
-          const TransportClass = transportImpl?.default;
-          if (TransportClass) {
-            const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
-            const transportInstance = new TransportClass({ wisp: wispUrl });
-            if (transportInstance.init) await transportInstance.init();
-            proxyTransport = transportInstance;
-          }
-        } catch {
-          try {
-            const transportImpl = (await import("@mercuryworkshop/libcurl-transport")) as any;
-            const TransportClass = transportImpl?.default;
-            if (TransportClass) {
-              const wispUrl = resolveWispUrls(wispServer, deployment)[0] || `${location.origin}/api/wisp/`;
-              const transportInstance = new TransportClass({ wisp: wispUrl });
-              if (transportInstance.init) await transportInstance.init();
-              proxyTransport = transportInstance;
-            }
-          } catch { /* no transport available */ }
-        }
-
-        // Actual codec functions (v3 uses real functions, not string sources).
-        const scramjetCodec = {
-          encode: (s: string) => encodeUrl(s, codecType),
-          decode: (s: string) => decodeUrl(s, codecType),
-        };
-
-        const v3Controller = new Controller({
-          serviceworker: swReg.active as ServiceWorker,
-          transport: proxyTransport,
-          config: {
-            prefix: SCRAMJET_PREFIX,
-            scramjetPath: "/engine.mjs",
-            injectPath: "/engine.inject.js",
-            wasmPath: "/engine.wasm",
-            virtualWasmPath: "scramjet.wasm.js",
-            codec: scramjetCodec,
-          },
-        });
-        await v3Controller.wait();
-        scrController = new ScramjetV3Ctrl(v3Controller);
-        v3Ok = true;
-      } catch (v3Err) {
-        console.warn("Scramjet v3 failed, falling back to v2:", v3Err);
-        // Clean up the v3 service worker so v2 can register engine-sw2.js.
-        try {
-          const reg = await navigator.serviceWorker.getRegistration(SCRAMJET_PREFIX);
-          if (reg) await reg.unregister();
-        } catch { /* ignore unregister failure */ }
-        // v3's engine.sw.js claimed the page; after unregistering it no
-        // worker controls /x/ URLs, so reload once to let v2's engine-sw2.js take over.
-        if (!sessionStorage.getItem("unstable_v3_fallback_reloaded")) {
-          sessionStorage.setItem("unstable_v3_fallback_reloaded", "1");
-          location.reload();
-          return;
-        }
-      }
+    // ─── Engine v2 ─────────────────────────────────────────────────────────
+    if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
+      await new Promise<void>((res, rej) => {
+        const s = document.createElement("script");
+        s.src = "/eggs/scramjet.all.js";
+        s.onload = () => res(); s.onerror = () => rej(new Error("scramjet.all.js load failed"));
+        document.head.appendChild(s);
+      });
     }
-
-    // ─── Engine v2 (fallback) ────────────────────────────────────────────
-    if (!v3Ok) {
-      if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
-        await new Promise<void>((res, rej) => {
-          const s = document.createElement("script");
-          s.src = "/eggs/scramjet.all.js";
-          s.onload = () => res(); s.onerror = () => rej(new Error("scramjet.all.js load failed"));
-          document.head.appendChild(s);
-        });
-      }
-      if (!scrController) {
-        await ensureScramjetDB();
-        scrController = new ScramjetController({
-          prefix: SCRAMJET_PREFIX,
-          files: {
-            wasm: "/eggs/scramjet.wasm.wasm",
-            all: "/eggs/scramjet.all.js",
-            sync: "/eggs/scramjet.sync.js",
-          },
-          flags: { rewriterLogs: false, cleanErrors: false },
-          codec: makeCodec(codecType),
-          transport: transportMode,
-          encoding: codecType,
-        });
-        await scrController.init();
-      }
+    if (!scrController) {
+      await ensureScramjetDB();
+      const { ScramjetController } = window.$scramjetLoadController();
+      scrController = new ScramjetController({
+        prefix: SCRAMJET_PREFIX,
+        files: {
+          wasm: "/eggs/scramjet.wasm.wasm",
+          all: "/eggs/scramjet.all.js",
+          sync: "/eggs/scramjet.sync.js",
+        },
+        flags: { rewriterLogs: false, cleanErrors: false },
+        codec: makeCodec(codecType),
+        transport: transportMode,
+        encoding: codecType,
+      });
+      await scrController.init();
     }
 
     try {
@@ -1271,7 +1160,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       reg.addEventListener("updatefound", () => activateWorker(reg.installing));
 
       // Do not report Scramjet as ready until the worker actually controls
-      // /x/. A tab opened during registration would otherwise load /x/…
+      // /ham/. A tab opened during registration would otherwise load /ham/…
       // from the network (404/SPA HTML) instead of through Scramjet.
       if (!reg.active) {
         await new Promise<void>((resolve) => {
@@ -2536,11 +2425,11 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} style={{ marginBottom: "2.5rem" }}>
         <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>proxy engine</p>
         <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0 0 1rem", lineHeight: 1.5 }}>
-          Choose which rewriting engine handles proxied pages. Auto tries the scramjet engine first, then secondary, then Ultraviolet.
+          Choose which rewriting engine handles proxied pages. Auto tries Scramjet first, falls back to Ultraviolet.
         </p>
         <div style={{ display: "flex", gap: "0.5rem" }}>
-          {(["auto", "scramjet-v3", "scramjet", "uv"] as ProxyEngine[]).map(id => {
-            const labels: Record<ProxyEngine, string> = { auto: "Auto", "scramjet-v3": "Scramjet (v3)", scramjet: "Scramjet (v2)", uv: "Ultraviolet" };
+          {(["auto", "scramjet", "uv"] as ProxyEngine[]).map(id => {
+            const labels: Record<ProxyEngine, string> = { auto: "Auto", scramjet: "Scramjet", uv: "Ultraviolet" };
             const active = settings.proxyEngine === id;
             return (
               <motion.button
@@ -2713,14 +2602,14 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         <motion.textarea
           value={Object.entries(settings.siteEngineOverrides).map(([k, v]) => `${k}=${v}`).join("\n")}
           onChange={e => {
-            const overrides: Record<string, ProxyEngine> = {};
+            const overrides: Record<string, "uv" | "scramjet"> = {};
             for (const line of e.target.value.split("\n")) {
-              const m = line.trim().match(/^(.+?)=(auto|scramjet-v3|scramjet|uv)$/i);
-              if (m) overrides[m[1].toLowerCase()] = m[2].toLowerCase() as ProxyEngine;
+              const m = line.trim().match(/^(.+?)=(uv|scramjet)$/i);
+              if (m) overrides[m[1].toLowerCase()] = m[2].toLowerCase() as "uv" | "scramjet";
             }
             onSettingsChange({ ...settings, siteEngineOverrides: overrides });
           }}
-          placeholder={"example.com=scramjet-v3\nads.example.com=uv"}
+          placeholder={"example.com=scramjet\nads.example.com=uv"}
           style={{ ...inputBase, minHeight: "60px", resize: "vertical", fontFamily: "monospace", fontSize: "0.65rem" }}
           whileFocus={{ borderColor: "#555" }}
         />
@@ -6639,8 +6528,7 @@ function BrowserApp({
           if (!current) return;
           try {
             if (current.startsWith(SCRAMJET_PREFIX)) {
-              const isV3 = settings.proxyEngine === "scramjet-v3";
-              if ((!isV3 && settings.proxyEngine === "scramjet") || (isV3 && scrController && (scrController as any)?.config)) {
+              if (settings.proxyEngine === "scramjet") {
                 updateTab(tab.id, { loading: false }); return;
               }
               const original = decodeProxyUrl(current);
@@ -6650,7 +6538,7 @@ function BrowserApp({
               if (settings.proxyEngine === "uv") { updateTab(tab.id, { loading: false }); return; }
               const original = decodeProxyUrl(current);
               if (original && original.startsWith("http")) {
-                const targetEngine = settings.proxyEngine === "scramjet-v3" ? "scramjet-v3" : "scramjet";
+                const targetEngine = "scramjet";
                 if (scrController) {
                   const scramjetUrl = encodeProxyUrl(original, targetEngine, settings);
                   if (scramjetUrl !== current) { updateTab(tab.id, { url: scramjetUrl, loading: true }); return; }

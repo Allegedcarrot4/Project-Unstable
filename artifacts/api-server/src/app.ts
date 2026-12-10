@@ -127,14 +127,17 @@ await app.register(fastifyCompress, {
 await app.register(fastifyCors, {
   origin: (origin, callback) => {
     const allowed = (process.env.CORS_ORIGINS || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-    if (!origin) return callback(new Error("Not allowed by CORS"), false);
+    // No Origin header: same-origin request or direct API call — CORS not
+    // needed, don't error. The browser enforces CORS on cross-origin reads.
+    if (!origin) return callback(null, true);
 
     // Explicit allowlist always wins.
     if (allowed.length > 0) {
       if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
         return callback(null, true);
       }
-      return callback(new Error("Not allowed by CORS"), false);
+      // Deny without erroring: the browser blocks cross-origin reads itself.
+      return callback(null, false);
     }
 
     // No CORS_ORIGINS set: default-deny except localhost dev origins. This
@@ -148,7 +151,8 @@ await app.register(fastifyCors, {
         parsed.hostname === "::1";
       if (isLocalhost) return callback(null, true);
     } catch {}
-    return callback(new Error("Not allowed by CORS"), false);
+    // Deny without erroring: the browser blocks cross-origin reads itself.
+    return callback(null, false);
   },
   credentials: true,
 });

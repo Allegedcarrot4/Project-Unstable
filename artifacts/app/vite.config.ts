@@ -162,16 +162,7 @@ export default defineConfig({
         target: "http://localhost:3001",
         changeOrigin: true,
       },
-      "/y": {
-        target: "http://localhost:3001",
-        changeOrigin: true,
-      },
       "/ham": {
-        target: "http://localhost:3001",
-        changeOrigin: true,
-        ws: true,
-      },
-      "/x": {
         target: "http://localhost:3001",
         changeOrigin: true,
         ws: true,
