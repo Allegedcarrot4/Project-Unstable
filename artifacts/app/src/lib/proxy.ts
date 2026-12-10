@@ -11,12 +11,7 @@ export type TransportMode = "auto" | "wisp" | "bare" | "epoxy" | "drift" | "nova
 // Nova Transport Mode - uses @nightnetwork/nova WASM LibCurl
 // MoonBeam Transport Mode - uses @nightnetwork/moonbeam relay for multiplexed Wisp
 
-// ScrController type for Scramjet integration (supports both v2 and v3).
-//
-// v2 ScramjetController has encodeUrl/decodeUrl/init/modifyConfig.
-// v3 Controller has no encodeUrl/decodeUrl — URL encoding is done through
-// controller.config.codec.encode/decode with the prefix prepended manually.
-// v3 also requires awaiting controller.wait() before createFrame.
+// ScrController type for Scramjet integration
 export interface ScramjetCtrl {
   init(): Promise<void>;
   encodeUrl(url: string | URL): string;
@@ -29,13 +24,6 @@ export interface ScramjetCtrl {
    * the codec or transport take effect without a reload.
    */
   modifyConfig?(patch: Record<string, unknown>): Promise<void> | void;
-  /** v3: must be awaited before createFrame. No-op on v2. */
-  wait?(): Promise<void>;
-  /** v3: exposes prefix + codec for encode/decode when encodeUrl/decodeUrl are absent. */
-  config?: {
-    prefix: string;
-    codec: { encode: (s: string) => string; decode: (s: string) => string };
-  };
 }
 
 // Settings subset needed for proxy decisions
@@ -99,12 +87,7 @@ export function encodeProxyUrl(
     try { return scrController!.encodeUrl(cleaned); } catch { /* fall through */ }
   }
   if (effEngine === "scramjet" && !scrController) {
-    // Scramjet not ready (failed to load or still initializing): fall through to
-    // UV instead of throwing. Throwing kills navigation silently — the caller
-    // catches it, resets loading, and never changes the tab URL — so the user
-    // sees nothing happen. UV (/service/) is served by the UV service worker in
-    // sw.js, so navigation stays functional.
-    return UV_PREFIX + encodeURIComponent(cleaned);
+    throw new Error("Scramjet controller not ready");
   }
   if (window.Ultraviolet && window.__uv$config) return UV_PREFIX + window.__uv$config.encodeUrl(cleaned);
   return UV_PREFIX + encodeURIComponent(cleaned);

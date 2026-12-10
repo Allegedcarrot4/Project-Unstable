@@ -417,13 +417,8 @@ self.addEventListener("fetch", (event) => {
 
 // Take over as soon as a new worker installs: otherwise the previous build keeps
 // proxying (and keeps its bugs) until every tab of the app is closed.
-// Do NOT call clients.claim() — it claims ALL same-origin clients including
-// Proxied frames under /ham/, which must be controlled by the
-// Scramjet service worker registered at the more specific /ham/ scope.
-// New pages are still picked up automatically by scope matching; /ham/ frames
-// are left to the Scramjet SW's own claim().
 self.addEventListener("activate", (event) => {
-  event.waitUntil(Promise.resolve());
+  event.waitUntil(self.clients.claim());
 });
 
 self.addEventListener("message", async (event) => {

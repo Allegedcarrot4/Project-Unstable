@@ -31,7 +31,7 @@ const ReleasesPage = lazy(() => import("./components/ReleasesPage").then(m => ({
 const NotFound = lazy(() => import("./pages/not-found"));
 
 import type { CodecType } from "./lib/codec";
-import { makeCodec, encodeUrl, decodeUrl } from "./lib/codec";
+import { makeCodec } from "./lib/codec";
 import { useErrorHandler } from "./lib/errorContext";
 import { addHistory, getHistory, clearHistory, deleteHistoryEntry, searchHistory } from "./lib/history";
 import { getBookmarks, addBookmark, removeBookmark, searchBookmarks, isBookmarked } from "./lib/bookmarks";
@@ -804,10 +804,11 @@ let swRegistered = false;
 let bareConn: any = null;
 let scrController: ScramjetCtrl | null = null;
 
-/* The proxy engine owns the `$x` database and creates its object stores from an
+/**
+ * Scramjet owns the `$scramjet` database and creates its object stores from an
  * upgrade handler at version 1. Anything else that opens the same name/version
  * first (the PSL cache below, or a reload racing the controller) creates an
- * empty version-1 database instead, so the engine's upgrade never runs and every
+ * empty version-1 database instead, so Scramjet's upgrade never runs and every
  * proxied request fails with "object store not found". Create the full schema
  * here, and drop a storeless database so it can be rebuilt.
  */
@@ -815,7 +816,7 @@ const SCRAMJET_STORES = ["config", "cookies", "redirectTrackers", "referrerPolic
 
 function openScramjetDB(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open("$x", 1);
+    const req = indexedDB.open("$scramjet", 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       for (const store of SCRAMJET_STORES) {
@@ -837,25 +838,13 @@ async function ensureScramjetDB(): Promise<void> {
   // be rebuilt; if another tab still holds a connection the delete stays queued
   // and the next load finishes the job.
   const deleted = await new Promise<boolean>((resolve) => {
-    const del = indexedDB.deleteDatabase("$x");
+    const del = indexedDB.deleteDatabase("$scramjet");
     del.onsuccess = () => resolve(true);
     del.onerror = () => resolve(false);
     del.onblocked = () => resolve(false);
   });
   if (!deleted) return;
   (await openScramjetDB()).close();
-}
-
-/** Loads a script by URL and resolves when it has executed. */
-function loadScript(src: string): Promise<void> {
-  if (document.querySelector(`script[src="${src}"]`)) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error(`script load failed: ${src}`));
-    document.head.appendChild(s);
-  });
 }
 
 type SL = (s: ProxyState) => void;
@@ -1056,7 +1045,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   try {
     if (!swRegistered) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      for (const r of regs) { if (r.active?.scriptURL?.includes("controller.sw.js")) await r.unregister(); }
+      for (const r of regs) { if (r.active?.scriptURL?.includes("uv.sw.js")) await r.unregister(); }
       const swReg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       // A freshly installed worker otherwise waits for every tab to close, so a
       // proxy fix stays inactive across reloads. Ask it to take over instead.
@@ -1081,7 +1070,6 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
   }
 
   try {
-    // ─── Engine v2 ─────────────────────────────────────────────────────────
     if (!document.querySelector('script[src="/eggs/scramjet.all.js"]')) {
       await new Promise<void>((res, rej) => {
         const s = document.createElement("script");
@@ -1090,9 +1078,9 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
         document.head.appendChild(s);
       });
     }
+    const { ScramjetController } = window.$scramjetLoadController();
     if (!scrController) {
       await ensureScramjetDB();
-      const { ScramjetController } = window.$scramjetLoadController();
       scrController = new ScramjetController({
         prefix: SCRAMJET_PREFIX,
         files: {
@@ -1111,7 +1099,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     try {
       const PSL_KEY = "publicSuffixList";
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open("$x", 1);
+        const req = indexedDB.open("$scramjet", 1);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
@@ -1142,7 +1130,7 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
     }
 
     try {
-      const reg = await navigator.serviceWorker.register("/engine-sw2.js", {
+      const reg = await navigator.serviceWorker.register("/s_sw.js", {
         scope: SCRAMJET_PREFIX,
         updateViaCache: "none",
       });
@@ -1730,7 +1718,7 @@ function AccountAuthScreen({
 
 function CreditsPage() {
   const items = [
-    ["Ultraviolet", "web proxy engine"], ["scramjet", "web proxy engine (scramjet)"],
+    ["Ultraviolet", "web proxy engine"], ["Scramjet", "web proxy engine (primary)"],
     ["bare-mux", "transport multiplexer"], ["libcurl-transport", "libcurl + Wisp transport"],
     ["bare-server-node", "bare proxy backend"], ["bare-as-module3", "bare transport module"],
     ["wisp-js", "Wisp server"], ["React", "frontend library"],
@@ -4868,7 +4856,7 @@ function BrowserApp({
   // renders the home UI instead of the 404 page while the address bar keeps
   // the CDN .svg URL. Normal deployments fall back to the real pathname.
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
-  const isProxyPagePath = pathname.startsWith("/x/") || pathname.startsWith("/y/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
+  const isProxyPagePath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
   if (pathname !== "/" && !isProxyPagePath) {
     return <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}><NotFound /></Suspense>;
   }
@@ -5052,7 +5040,7 @@ function BrowserApp({
       const doc = iframe.contentDocument;
       if (!win || !doc) return;
       // `location.href` is absolute, but tab URLs and history entries are
-      // same-origin paths ("/x/…"). Strip our own origin so decodeProxyUrl
+      // same-origin paths ("/ham/…"). Strip our own origin so decodeProxyUrl
       // recognises the proxy prefix.
       const rawHref = win.location.href || "";
       liveHref = rawHref.startsWith(location.origin)
@@ -5187,7 +5175,7 @@ function BrowserApp({
   // ─── Proxied downloads ─────────────────────────────────────────────────────
   // The bytes have to come from inside the proxied frame: only that frame's
   // service worker can resolve a proxy URL, so `fetch` from this window 404s on
-  // /x/ and /y/. The app registers the download, asks the frame to stream
+  // /ham/ and /service/. The app registers the download, asks the frame to stream
   // it, reassembles the chunks and hands the file to the host browser.
   const frameTransfers = useRef(new Map<string, {
     chunks: BlobPart[];
@@ -5291,11 +5279,10 @@ function BrowserApp({
         if (!owned) return;
       }
       if (e.data?.type === "unstable-permission-request") {
-        const origin = e.origin;
         pendingPermResolve.current = (allowed: boolean) => {
           const iframe = iframeRefs.current[activeTabId];
           if (iframe?.contentWindow) {
-            iframe.contentWindow.postMessage({ type: "unstable-permission-response", id: e.data.id, allowed }, origin);
+            iframe.contentWindow.postMessage({ type: "unstable-permission-response", id: e.data.id, allowed }, "*");
           }
         };
         setPendingPerm({ id: e.data.id, permission: e.data.permission, origin: e.data.origin });
@@ -5306,16 +5293,11 @@ function BrowserApp({
           navRefs.current.handleNewTab();
         } else if (e.data?.action === "navigate" && e.data?.page) {
           const page = e.data.page;
-          if (page.startsWith("unstable://")) {
+          if (page.startsWith("http://") || page.startsWith("https://")) {
+            try { if (new URL(page).origin === location.origin) return; } catch {}
             navRefs.current.handleNavigate(page);
           } else {
-            // A proxied page must not be able to force the host browser to
-            // navigate to an arbitrary external URL. Only same-origin or
-            // unstable:// targets are allowed.
-            try {
-              const parsed = new URL(page, location.origin);
-              if (parsed.origin === location.origin) navRefs.current.handleNavigate(page);
-            } catch {}
+            navRefs.current.handleNavigate("unstable://" + page);
           }
         }
         return;
@@ -5688,7 +5670,7 @@ function BrowserApp({
     msg("ADBLOCK", { enabled: settings.adblockEnabled });
     msg("CODEC", { type: settings.codec });
     // The page's own copy of the UV config is what encodeProxyUrl() uses for
-    // /y/ URLs, and it tracks the codec separately from the worker. Set
+    // /service/ URLs, and it tracks the codec separately from the worker. Set
     // it here too, otherwise the URL codec setting only reached the worker.
     (window as unknown as { __uv$setCodec?: (type: string) => void }).__uv$setCodec?.(settings.codec);
   }, [settings.adblockEnabled, settings.codec]);
@@ -6459,8 +6441,8 @@ function BrowserApp({
       }}
         src={tab.url}
         style={{ width: "100%", height: "100%", border: "none", display: "block" }}
-        allow="fullscreen *;autoplay *;encrypted-media *;gamepad *"
-        sandbox="allow-scripts allow-forms allow-popups allow-modals allow-presentation"
+        allow="fullscreen *;autoplay *;camera *;microphone *;payment *;clipboard-read *;clipboard-write *;encrypted-media *;gamepad *"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-presentation"
         onLoad={() => {
           // Check if this tab's navigation was cancelled
           if (tabAbortRefs.current[tab.id]?.signal.aborted) return;
@@ -6528,9 +6510,7 @@ function BrowserApp({
           if (!current) return;
           try {
             if (current.startsWith(SCRAMJET_PREFIX)) {
-              if (settings.proxyEngine === "scramjet") {
-                updateTab(tab.id, { loading: false }); return;
-              }
+              if (settings.proxyEngine === "scramjet") { updateTab(tab.id, { loading: false }); return; }
               const original = decodeProxyUrl(current);
               const uvUrl = encodeProxyUrl(original, "uv", settings);
               if (uvUrl !== current) { updateTab(tab.id, { url: uvUrl, loading: true }); return; }
@@ -6538,9 +6518,8 @@ function BrowserApp({
               if (settings.proxyEngine === "uv") { updateTab(tab.id, { loading: false }); return; }
               const original = decodeProxyUrl(current);
               if (original && original.startsWith("http")) {
-                const targetEngine = "scramjet";
                 if (scrController) {
-                  const scramjetUrl = encodeProxyUrl(original, targetEngine, settings);
+                  const scramjetUrl = encodeProxyUrl(original, "scramjet", settings);
                   if (scramjetUrl !== current) { updateTab(tab.id, { url: scramjetUrl, loading: true }); return; }
                 }
                 const retryUrl = encodeProxyUrl(original, "uv", settings);

@@ -33,11 +33,11 @@ const httpsAgent = new https.Agent({
   timeout: 30000,
 });
 
-export const bare1 = createBareServer("/api/cdn/",  { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare2 = createBareServer("/api/cdn2/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare3 = createBareServer("/api/cdn3/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare4 = createBareServer("/api/cdn4/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare5 = createBareServer("/api/cdn5/", { logErrors: false, blockLocal: true, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare1 = createBareServer("/api/cdn/",  { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare2 = createBareServer("/api/cdn2/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare3 = createBareServer("/api/cdn3/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare4 = createBareServer("/api/cdn4/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
+export const bare5 = createBareServer("/api/cdn5/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
 export const bares = [bare1, bare2, bare3, bare4, bare5];
 
 type WispHandler = (req: IncomingMessage, socket: any, head?: Buffer) => void;
@@ -127,32 +127,11 @@ await app.register(fastifyCompress, {
 await app.register(fastifyCors, {
   origin: (origin, callback) => {
     const allowed = (process.env.CORS_ORIGINS || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-    // No Origin header: same-origin request or direct API call — CORS not
-    // needed, don't error. The browser enforces CORS on cross-origin reads.
-    if (!origin) return callback(null, true);
-
-    // Explicit allowlist always wins.
-    if (allowed.length > 0) {
-      if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
-        return callback(null, true);
-      }
-      // Deny without erroring: the browser blocks cross-origin reads itself.
-      return callback(null, false);
+    if (!origin || allowed.length === 0) return callback(null, true);
+    if (allowed.some((o: string) => origin === o || origin.endsWith("." + o.replace(/^https?:\/\//, "")))) {
+      return callback(null, true);
     }
-
-    // No CORS_ORIGINS set: default-deny except localhost dev origins. This
-    // lets the Vite dev server (default port 5173) proxy to the API without
-    // requiring CORS_ORIGINS, while blocking arbitrary cross-origin callers.
-    try {
-      const parsed = new URL(origin);
-      const isLocalhost =
-        parsed.hostname === "localhost" ||
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "::1";
-      if (isLocalhost) return callback(null, true);
-    } catch {}
-    // Deny without erroring: the browser blocks cross-origin reads itself.
-    return callback(null, false);
+    callback(new Error("Not allowed by CORS"), false);
   },
   credentials: true,
 });
