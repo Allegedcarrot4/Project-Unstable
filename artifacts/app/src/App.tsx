@@ -4255,7 +4255,6 @@ function CollapsedSidebar({
   }> = [
     { label: canReturnToBrowse ? "Browse" : "Home", url: "unstable://newtab", icon: House },
     ...(frontendOnly ? [] : [{ label: "Profile", url: "unstable://profile", icon: UserIcon }]),
-    ...(frontendOnly ? [] : [{ label: "Messages", url: "unstable://dm", icon: MessageCircle }]),
     { label: "Games", url: "unstable://games", icon: Gamepad },
     ...(frontendOnly ? [] : [
       { label: "AI", url: "unstable://ai", icon: Atom },
@@ -5581,22 +5580,9 @@ function BrowserApp({
           case "view-source": {
             const url = String(payload?.url || "");
             if (!url) break;
-            // Open the original (decoded) page URL in a new tab via the proxy.
-            const normalized = normalizeUrl(url, settings.searchEngine);
-            if (!normalized) return;
-            let domain = "";
-            try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
-            let proxyUrl: string;
-            try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
-            const tab: Tab = {
-              ...makeTab(normalized),
-              url: proxyUrl, currentUrl: proxyUrl,
-              title: "View source", favicon: domain ? faviconUrl(domain) : "",
-              history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
-            };
-            setTabs(prev => [...prev, tab]);
-            setActiveTabId(tab.id);
-            tabAbortRefs.current[tab.id] = new AbortController();
+            // Show the real page source in the browser's built-in view-source
+            // viewer (e.g. view-source:https://example.com/).
+            window.location.href = "view-source:" + url;
             break;
           }
           case "inspect": {
