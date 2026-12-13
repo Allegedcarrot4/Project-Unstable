@@ -1,14 +1,15 @@
-﻿import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense, type ComponentType } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useMotionValue, useSpring, useVelocity, useTransform, useAnimation } from "framer-motion";
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
-import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick, Blocks } from "lucide-react";
+import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick, Blocks, Undo, Redo, Scissors, Clipboard, Code } from "lucide-react";
 
 import { ErrorScreen } from "./components/ErrorScreen";
 import { DownloadIndicator } from "./components/DownloadIndicator";
 import { DownloadsPanel } from "./components/DownloadsPanel";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "./components/ui/dialog";
 import {
   Command,
@@ -26,6 +27,7 @@ import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number
 const AIChat = lazy(() => import("./components/AIChat").then(m => ({ default: m.AIChat })));
 const ChatHub = lazy(() => import("./components/ChatHub").then(m => ({ default: m.ChatHub })));
 const ProfilePage = lazy(() => import("./components/ProfilePage").then(m => ({ default: m.ProfilePage })));
+const DMChat = lazy(() => import("./components/DMChat").then(m => ({ default: m.DMChat })));
 const GamesPage = lazy(() => import("./components/GamesPage").then(m => ({ default: m.GamesPage })));
 const ReleasesPage = lazy(() => import("./components/ReleasesPage").then(m => ({ default: m.ReleasesPage })));
 const NotFound = lazy(() => import("./pages/not-found"));
@@ -4117,7 +4119,7 @@ function BrowserTab({ tab, isActive, onActivate, onClose, onRefresh, onDuplicate
       <AnimatePresence>
         {ctxOpen && (
           <motion.div ref={ctxRef} initial={{ opacity: 0, scale: 0.95, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: -4 }} transition={{ type: "spring", stiffness: 400, damping: 25 }}
-            style={{ position: "fixed", top: ctxPos.y, left: ctxPos.x, zIndex: 2000, background: "#111", border: "1px solid #222", borderRadius: "6px", overflow: "hidden", boxShadow: "0 4px 16px rgba(0,0,0,0.5)", minWidth: 160 }}>
+            style={{ position: "fixed", top: ctxPos.y, left: ctxPos.x, zIndex: 2000, background: "#111", border: "1px solid #222", borderRadius: "14px", overflow: "hidden", boxShadow: "0 4px 16px rgba(0,0,0,0.5)", minWidth: 160 }}>
             <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setCtxOpen(false); onClose(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><X size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Close tab</motion.button>
             {tab.url && <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setCtxOpen(false); onRefresh?.(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><RefreshCw size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Refresh tab</motion.button>}
             {tab.url && <motion.button whileHover={{ background: "#1a1a1a" }} onClick={() => { setCtxOpen(false); onDuplicate?.(); }} style={{ display: "flex", alignItems: "center", gap: "0.45rem", width: "100%", background: "transparent", border: "none", color: "rgba(255,255,255,0.75)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif", cursor: "pointer", padding: "0.45rem 0.7rem", textAlign: "left", letterSpacing: "0.02em" }}><Copy size={12} style={{ opacity: 0.7, flexShrink: 0 }} />Duplicate tab</motion.button>}
@@ -4253,6 +4255,7 @@ function CollapsedSidebar({
   }> = [
     { label: canReturnToBrowse ? "Browse" : "Home", url: "unstable://newtab", icon: House },
     ...(frontendOnly ? [] : [{ label: "Profile", url: "unstable://profile", icon: UserIcon }]),
+    ...(frontendOnly ? [] : [{ label: "Messages", url: "unstable://dm", icon: MessageCircle }]),
     { label: "Games", url: "unstable://games", icon: Gamepad },
     ...(frontendOnly ? [] : [
       { label: "AI", url: "unstable://ai", icon: Atom },
@@ -4857,6 +4860,102 @@ function BrowserApp({
   // the CDN .svg URL. Normal deployments fall back to the real pathname.
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
   const isProxyPagePath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
+
+  /** Builds the context menu items for content double-clicks (image / text /
+   * page) inside a proxied page, using the same UI as the tab context menu. */
+  function contentMenuItems(menu: { type: "image" | "text" | "page"; x: number; y: number; src?: string; href?: string }): ContextMenuItem[] {
+    const { type, src, href } = menu;
+    const items: ContextMenuItem[] = [];
+
+    if (type === "image") {
+      items.push(
+        { label: "Open image in new tab", icon: <ExternalLink size={12} />, onClick: () => {
+          const url = src || href || "";
+          if (!url) return;
+          const normalized = normalizeUrl(url, settings.searchEngine);
+          if (!normalized) return;
+          let domain = "";
+          try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+          let proxyUrl: string;
+          try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+          const tab: Tab = {
+            ...makeTab(normalized),
+            url: proxyUrl, currentUrl: proxyUrl,
+            title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
+            history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+          };
+          setTabs(prev => [...prev, tab]);
+          setActiveTabId(tab.id);
+          tabAbortRefs.current[tab.id] = new AbortController();
+        } },
+        { label: "Copy image", icon: <Copy size={12} />, onClick: () => {
+          if (!src) return;
+          (window as any).postMessage({ type: "unstable-context-action", action: "copyImage", payload: { src } }, location.origin);
+        } },
+        { label: "Copy image address", icon: <Copy size={12} />, onClick: () => {
+          if (!src) return;
+          navigator.clipboard.writeText(src);
+        } },
+        { label: "Create qr code for this image", icon: <QrCode size={12} />, onClick: () => {
+          if (!src) return;
+          setQrUrl(src);
+        } },
+      );
+    }
+
+    if (type === "text") {
+      items.push(
+        { label: "Undo", icon: <Undo size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "undo", payload: {} }, location.origin);
+        } },
+        { label: "Redo", icon: <Redo size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "redo", payload: {} }, location.origin);
+        } },
+        { label: "Cut", icon: <Scissors size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "cut", payload: {} }, location.origin);
+        } },
+        { label: "Copy", icon: <Copy size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "copy", payload: {} }, location.origin);
+        } },
+        { label: "Paste", icon: <Clipboard size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "paste", payload: {} }, location.origin);
+        } },
+        { label: "Paste as plain text", icon: <Clipboard size={12} />, onClick: () => {
+          navigator.clipboard.readText().then(text => {
+            (window as any).postMessage({ type: "unstable-context-action", action: "pasteAsPlainText", payload: { text } }, location.origin);
+          });
+        } },
+        { label: "Select all", icon: <Code size={12} />, onClick: () => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "selectAll", payload: {} }, location.origin);
+        } },
+      );
+    }
+
+    if (type === "page") {
+      const liveUrl = activeTab?.currentUrl || activeTab?.url || "";
+      const pageUrl = href || liveUrl;
+      const isProxy = pageUrl.startsWith(SCRAMJET_PREFIX) || pageUrl.startsWith(UV_PREFIX) || pageUrl.includes(location.origin);
+      const decodedUrl = isProxy ? (decodeProxyUrl(pageUrl) || pageUrl) : pageUrl;
+
+      items.push(
+        { label: "Back", icon: <ArrowLeft size={12} />, onClick: () => { handleBack(); } },
+        { label: "Forward", icon: <ArrowRight size={12} />, onClick: () => { handleForward(); } },
+        { label: "Reload", icon: <RefreshCw size={12} />, onClick: () => { handleReload(); } },
+        { label: "Create qr code for page", icon: <QrCode size={12} />, onClick: () => { setQrUrl(decodedUrl); } },
+        { label: "View page source", icon: <Code size={12} />, onClick: () => {
+          if (!decodedUrl) return;
+          (window as any).postMessage({ type: "unstable-context-action", action: "view-source", payload: { url: decodedUrl } }, location.origin);
+        } },
+        { label: "Inspect", icon: <Maximize size={12} />, onClick: () => {
+          const iframe = iframeRefs.current[activeTabId] ?? iframeRef.current;
+          if (iframe) toggleDevTools();
+        } },
+      );
+    }
+
+    return items;
+  }
+
   if (pathname !== "/" && !isProxyPagePath) {
     return <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}><NotFound /></Suspense>;
   }
@@ -4964,10 +5063,18 @@ function BrowserApp({
   const downloadsPanelRef = useRef<HTMLDivElement>(null);
   const toolMenuRef = useRef<HTMLDivElement>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [contentMenu, setContentMenu] = useState<{
+    type: "image" | "text" | "page";
+    x: number; y: number;
+    src?: string; href?: string;
+  } | null>(null);
+
+  function closeContentMenu() { setContentMenu(null); }
 
   const commands = useMemo(() => [
     { id: "ai-chat", title: "AI Chat", shortcut: "unstable://ai", action: () => handleNavigate("unstable://ai") },
     { id: "settings", title: "Settings", shortcut: "unstable://settings", action: () => handleNavigate("unstable://settings") },
+    { id: "messages", title: "Messages", shortcut: "unstable://dm", action: () => handleNavigate("unstable://dm") },
     { id: "profile", title: "Profile", shortcut: "unstable://profile", action: () => handleNavigate("unstable://profile") },
     { id: "history", title: "History", shortcut: "unstable://history", action: () => handleNavigate("unstable://history") },
     { id: "bookmarks", title: "Bookmarks", shortcut: "unstable://bookmarks", action: () => handleNavigate("unstable://bookmarks") },
@@ -5266,12 +5373,12 @@ function BrowserApp({
   useEffect(() => {
     function handleMessage(e: MessageEvent) {
       // Only our own document and the proxied iframes we created may drive the
-      // app. The frontend permits one external origin to frame Unstable, so an
-      // unchecked listener would let that parent post `unstable-navigate`,
-      // `unstable-download` or `unstable-permission-request` into the frame and
-      // make this visitor's browser act on its behalf.
-      if (e.origin !== location.origin) return;
-      if (e.source !== window) {
+      // app. Proxied iframes are typically cross-origin, so we cannot require
+      // e.origin === location.origin. Instead we verify the source is either
+      // this window or one of our own iframe contentWindows.
+      if (e.source === window) {
+        if (e.origin !== location.origin) return;
+      } else {
         let owned = false;
         for (const el of Object.values(iframeRefs.current)) {
           if (el && el.contentWindow === e.source) { owned = true; break; }
@@ -5385,6 +5492,118 @@ function BrowserApp({
         if (url.startsWith("http://") || url.startsWith("https://")) {
           try { if (new URL(url).origin === location.origin) return; } catch { /* ignore */ }
           navRefs.current.handleOpenLink(url);
+        }
+        return;
+      }
+      // Context menu requests from proxied iframes (double-click on image /
+      // text / page, or ctrl+click on a link).
+      if (e.data?.type === "unstable-context-menu" && e.data?.menuType) {
+        const menuType = e.data.menuType as "image" | "text" | "page" | "link";
+        // Ctrl+click on a link opens directly in a new unstable tab (no menu).
+        if (menuType === "link") {
+          const href = String(e.data.href || "");
+          if (href) {
+            const normalized = normalizeUrl(href, settings.searchEngine);
+            if (!normalized) return;
+            let domain = "";
+            try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+            let proxyUrl: string;
+            try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+            const tab: Tab = {
+              ...makeTab(normalized),
+              url: proxyUrl, currentUrl: proxyUrl,
+              title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
+              history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+            };
+            setTabs(prev => [...prev, tab]);
+            setActiveTabId(tab.id);
+            tabAbortRefs.current[tab.id] = new AbortController();
+          }
+          return;
+        }
+        setContentMenu({
+          type: menuType,
+          x: e.data.x, y: e.data.y,
+          src: e.data.src || undefined,
+          href: e.data.href || undefined,
+        });
+        return;
+      }
+      // Actions from context menus rendered in the parent app. Actions that run
+      // inside the proxied page (undo, redo, cut, copy, paste, selectAll,
+      // copyImage) are forwarded to the active tab's iframe. Actions that run in
+      // the parent (navigate, back, forward, reload, qr, view-source, inspect)
+      // are handled here.
+      if (e.data?.type === "unstable-context-action") {
+        const { action, payload } = e.data as { action: string; payload?: any };
+        const iframeActions = new Set(["undo", "redo", "cut", "copy", "paste", "pasteAsPlainText", "selectAll", "copyImage"]);
+        const targetFrame = iframeRefs.current[activeTabId] ?? iframeRef.current;
+        const targetWin = targetFrame?.contentWindow;
+
+        if (iframeActions.has(action) && targetWin) {
+          try { targetWin.postMessage({ type: "unstable-context-action", action, payload }, "*"); } catch { /* ignore */ }
+          return;
+        }
+
+        switch (action) {
+          case "navigate": {
+            const url = String(payload?.url || "");
+            if (!url) return;
+            if (payload?.newTab) {
+              const normalized = normalizeUrl(url, settings.searchEngine);
+              if (!normalized) return;
+              let domain = "";
+              try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+              let proxyUrl: string;
+              try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+              const tab: Tab = {
+                ...makeTab(normalized),
+                url: proxyUrl, currentUrl: proxyUrl,
+                title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
+                history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+              };
+              setTabs(prev => [...prev, tab]);
+              setActiveTabId(tab.id);
+              tabAbortRefs.current[tab.id] = new AbortController();
+            } else {
+              handleNavigate(url);
+            }
+            break;
+          }
+          case "back": handleBack(); break;
+          case "forward": handleForward(); break;
+          case "reload": handleReload(); break;
+          case "qr": {
+            const url = String(payload?.url || "");
+            if (url) setQrUrl(url);
+            break;
+          }
+          case "view-source": {
+            const url = String(payload?.url || "");
+            if (!url) break;
+            // Open the original (decoded) page URL in a new tab via the proxy.
+            const normalized = normalizeUrl(url, settings.searchEngine);
+            if (!normalized) return;
+            let domain = "";
+            try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+            let proxyUrl: string;
+            try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+            const tab: Tab = {
+              ...makeTab(normalized),
+              url: proxyUrl, currentUrl: proxyUrl,
+              title: "View source", favicon: domain ? faviconUrl(domain) : "",
+              history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+            };
+            setTabs(prev => [...prev, tab]);
+            setActiveTabId(tab.id);
+            tabAbortRefs.current[tab.id] = new AbortController();
+            break;
+          }
+          case "inspect": {
+            if (targetFrame) toggleDevTools();
+            break;
+          }
+          default: break;
         }
         return;
       }
@@ -6402,6 +6621,17 @@ function BrowserApp({
         </Suspense>
       );
     }
+    if (tab.url === "unstable://dm") {
+      if (frontendOnly) return <UnavailableFeature feature="Chat" />;
+      if (!user || !profile) {
+        return <InlineAuthScreen onAuthenticated={onAuthenticated} feature="DM" />;
+      }
+      return (
+        <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading...</div>}>
+          <DMChat user={user} profile={profile} />
+        </Suspense>
+      );
+    }
     if (tab.url === "unstable://settings") return <SettingsPage settings={settings} onSettingsChange={setSettings} onLogout={frontendOnly ? undefined : onLogout} onNavigate={u => handleNavigate(u, tab.id)} frontendOnly={frontendOnly} />;
     if (tab.url === "unstable://games") return (
       <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Games...</div>}>
@@ -6506,6 +6736,7 @@ function BrowserApp({
               });
             }
           } catch {}
+
           const current = tab.url;
           if (!current) return;
           try {
@@ -6999,6 +7230,18 @@ function BrowserApp({
 
       <WelcomeFlow open={welcomeOpen} user={user} onComplete={completeWelcome} frontendOnly={frontendOnly} />
 
+      {/* Content context menu rendered over the proxied page (image / text / page). */}
+      <AnimatePresence>
+        {contentMenu && (
+          <ContextMenu
+            key="content-menu"
+            position={{ x: contentMenu.x, y: contentMenu.y }}
+            onClose={closeContentMenu}
+            items={contentMenuItems(contentMenu)}
+          />
+        )}
+      </AnimatePresence>
+
       <div id="unstable-tooltip" className={tooltip ? "visible" : ""} style={{ left: tooltip ? tooltip.x : 0, top: tooltip ? tooltip.y : 0, transform: "translateX(-50%) translateY(-100%)" }}>{tooltip?.text ?? ""}</div>
 
     </motion.div>
@@ -7289,4 +7532,9 @@ export default function App() {
     </>
   );
 }
+
+
+
+
+
 

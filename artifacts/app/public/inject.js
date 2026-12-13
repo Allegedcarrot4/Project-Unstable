@@ -281,6 +281,164 @@
       }, true);
     } catch (e) { console.warn("[unstable-inject] containment error:", e); }
 
+    // ─── 9. Content context menu (right-click / ctrl-click) ──────────────
+    // Right-clicking an image, text input, textarea, contenteditable area, or
+    // the page background reports back to the Unstable app, which renders a
+    // context menu (same UI as the tab context menu). Ctrl+clicking a link
+    // opens it in a new in-app tab instead of replacing the current page.
+    // YouTube safety: pages with video/audio elements skip the injection
+    // entirely. Because YouTube creates its <video> dynamically after load,
+    // we also watch via MutationObserver and tear down listeners the moment
+    // a video/audio element appears, so video players keep all default
+    // behaviour.
+    try {
+      const hasVideo = () => !!document.querySelector("video, audio");
+      if (hasVideo()) {
+        // No context menu injection on pages that already have media.
+      } else {
+        function postToParent(type, payload) {
+          try { PARENT.postMessage({ type, ...payload }, "*"); } catch { /* ignore */ }
+        }
+
+        function elementMenuType(el) {
+          if (!el) return null;
+          const tag = el.tagName;
+          if (tag === "IMG") return "image";
+          if (tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable) return "text";
+          if (tag === "BODY" || tag === "HTML") return "page";
+          if (tag === "P" || tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4"
+            || tag === "H5" || tag === "H6" || tag === "SPAN" || tag === "LI"
+            || tag === "TD" || tag === "TH" || tag === "ARTICLE" || tag === "SECTION") {
+            const text = (el.textContent || "").trim();
+            if (text.length > 0) return "text";
+          }
+          return null;
+        }
+
+        function onDblClick(e) {
+          // Walk up the DOM to find a meaningful target (images, links, inputs,
+          // text elements, or page background). Media elements bail out early so
+          // video players (YouTube etc.) keep their default right-click behaviour.
+          let target = e.target;
+          while (target && target !== document.body && target !== document.documentElement) {
+            const tag = target.tagName;
+            if (tag === "VIDEO" || tag === "AUDIO" || tag === "IFRAME" || tag === "CANVAS") return;
+            if (tag === "IMG" || tag === "A" || tag === "INPUT"
+              || tag === "TEXTAREA" || target.isContentEditable) break;
+            target = target.parentElement;
+          }
+          if (!target) target = document.body;
+          if (target.tagName === "VIDEO" || target.tagName === "AUDIO"
+            || target.tagName === "IFRAME" || target.tagName === "CANVAS") return;
+
+          const menuType = elementMenuType(target);
+          if (!menuType) return;
+          e.preventDefault();
+          e.stopPropagation();
+
+          const payload = {};
+          if (menuType === "image" && target.tagName === "IMG") {
+            payload.src = target.src;
+          }
+          if (target.tagName === "A") {
+            payload.href = target.href;
+          }
+
+          postToParent("unstable-context-menu", { menuType, x: e.clientX, y: e.clientY, ...payload });
+        }
+
+        function onMousedown(e) {
+          if ((e.ctrlKey || e.metaKey) && e.button === 0) {
+            let anchor = e.target;
+            while (anchor && anchor !== document.body && anchor.tagName !== "A") {
+              anchor = anchor.parentElement;
+            }
+            if (anchor && anchor.tagName === "A") {
+              e.preventDefault();
+              e.stopPropagation();
+              postToParent("unstable-context-menu", { menuType: "link", x: e.clientX, y: e.clientY, href: anchor.href });
+            }
+          }
+        }
+
+        let attached = true;
+        let observer = null;
+        document.addEventListener("contextmenu", onDblClick, true);
+        document.addEventListener("mousedown", onMousedown, true);
+
+        function teardown() {
+          if (!attached) return;
+          document.removeEventListener("contextmenu", onDblClick, true);
+          document.removeEventListener("mousedown", onMousedown, true);
+          attached = false;
+          try { if (observer) observer.disconnect(); } catch { /* ignore */ }
+        }
+
+        // Re-check once the initial HTML is parsed (video may have appeared).
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", () => {
+            if (hasVideo()) teardown();
+          });
+        } else if (hasVideo()) {
+          teardown();
+        }
+
+        // Watch for video/audio being added later (YouTube creates <video> via JS).
+        try {
+          observer = new MutationObserver((mutations) => {
+            for (const m of mutations) {
+              for (const node of m.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                const tag = node.tagName;
+                if (tag === "VIDEO" || tag === "AUDIO") { teardown(); return; }
+                if (node.querySelector && node.querySelector("video, audio")) { teardown(); return; }
+              }
+            }
+          });
+          observer.observe(document.documentElement, { childList: true, subtree: true });
+        } catch { /* observer unsupported: leave listeners attached */ }
+      }
+    } catch (e) { console.warn("[unstable-inject] context menu error:", e); }
+
+    // Actions sent back from the Unstable app run inside this proxied page.
+    // Skipped on video pages to avoid any interference with players.
+    if (!document.querySelector("video, audio")) {
+      window.addEventListener("message", (e) => {
+        try {
+          if (e.source !== PARENT) return;
+          if (e.data?.type !== "unstable-context-action") return;
+        } catch { return; }
+        const { action, payload } = e.data;
+        try {
+          switch (action) {
+            case "undo": document.execCommand("undo"); break;
+            case "redo": document.execCommand("redo"); break;
+            case "cut": document.execCommand("cut"); break;
+            case "copy": document.execCommand("copy"); break;
+            case "paste": document.execCommand("paste"); break;
+            case "pasteAsPlainText": {
+              const text = String((payload && payload.text) || "");
+              document.execCommand("insertText", false, text);
+              break;
+            }
+            case "selectAll": document.execCommand("selectAll"); break;
+            case "copyImage": {
+              const src = String((payload && payload.src) || "");
+              if (!src) break;
+              fetch(src, { credentials: "same-origin" })
+                .then(async r => {
+                  const blob = await r.blob();
+                  await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/*"]: blob })]);
+                })
+                .catch(() => { /* ignore */ });
+              break;
+            }
+            default: break;
+          }
+        } catch { /* ignore */ }
+      });
+    }
+
     // ─── 8b. Entity-encoded form actions ─────────────────────────────────
     // Sites such as Google's sign-in page write `&amp;` into URL attributes.
     // The rewriter percent-encodes that as `%26amp%3B`, which turns a valid
