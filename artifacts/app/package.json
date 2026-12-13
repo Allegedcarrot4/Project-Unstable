@@ -81,7 +81,7 @@
     "@mercuryworkshop/bare-mux": "^2.1.9",
     "@mercuryworkshop/epoxy-transport": "^3.0.1",
     "@mercuryworkshop/libcurl-transport": "^1.5.1",
-    "@mercuryworkshop/scramjet": "2.0.2-alpha",
+    "@mercuryworkshop/scramjet": "2.1.0",
     "@nightnetwork/lunassh": "^1.0.0",
     "@nightnetwork/moonbeam": "^1.1.1",
     "@supabase/supabase-js": "^2.105.4",
