@@ -2,9 +2,9 @@ import React, { useEffect, useRef, type ReactNode } from "react";
 import { motion } from "framer-motion";
 
 export interface ContextMenuItem {
-  label: string;
+  label?: string;
   icon?: ReactNode;
-  onClick: () => void;
+  onClick?: () => void;
   disabled?: boolean;
   separator?: boolean;
 }
@@ -81,8 +81,8 @@ export function ContextMenu({ items, position, onClose }: ContextMenuProps) {
           <motion.button
             key={i}
             whileHover={{ background: "#1a1a1a" }}
-            onClick={() => { onClose(); item.onClick(); }}
             disabled={item.disabled}
+            onClick={() => { if (item.disabled) return; onClose(); item.onClick?.(); }}
             style={{
               display: "flex",
               alignItems: "center",

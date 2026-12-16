@@ -6,6 +6,7 @@ import {
   Atom,
   Brain,
   Copy,
+  Download,
   MessageSquarePlus,
   Mic,
   MoreHorizontal,
@@ -203,6 +204,7 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
   const [feedback, setFeedback] = React.useState<Record<string, "like" | "dislike" | null>>({})
   const [attachment, setAttachment] = React.useState<PendingAttachment | null>(null)
   const [search, setSearch] = React.useState("")
+  const [messageSearch, setMessageSearch] = React.useState("")
   const [mobileSidebar, setMobileSidebar] = React.useState(true)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const editTextareaRef = React.useRef<HTMLTextAreaElement>(null)
@@ -371,6 +373,40 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
       setActiveId(next ? next.id : null)
       if (!next) setMessages([starterMessage()])
     }
+  }
+
+  async function exportConversation(id: string) {
+    const conversation = conversations.find(c => c.id === id)
+    if (!conversation) return
+    const { data: messages, error } = await supabase
+      .from("ai_messages")
+      .select("role, content, created_at")
+      .eq("conversation_id", id)
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: true })
+    if (error) {
+      setError(error.message)
+      return
+    }
+    const lines: string[] = []
+    lines.push(`# ${conversation.title || "Untitled"}`)
+    lines.push(`Exported from Unstable AI on ${new Date().toISOString()}`)
+    lines.push("")
+    for (const m of (messages ?? [])) {
+      const who = m.role === "user" ? "You" : "Assistant"
+      lines.push(`## ${who}`)
+      lines.push(m.content)
+      lines.push("")
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `${(conversation.title || "ai-conversation").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.md`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
   }
 
   async function updateConversationTitle(id: string, title: string) {
@@ -632,6 +668,12 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
     return conversations.filter(conversation => (conversation.title ?? "Untitled").toLowerCase().includes(query))
   }, [conversations, search])
 
+  const filteredMessages = React.useMemo(() => {
+    const query = messageSearch.trim().toLowerCase()
+    if (!query) return messages
+    return messages.filter(message => message.content.toLowerCase().includes(query))
+  }, [messages, messageSearch])
+
   const modeOptions = (Object.keys(AI_MODES) as AIMode[]).map(id => ({
     id,
     label: AI_MODES[id].label,
@@ -819,15 +861,26 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
             <Plus className="size-4" />
           </Button>
           {activeId ? (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-8 text-muted-foreground hover:text-destructive"
-              aria-label="Delete this chat"
-              onClick={() => void deleteChat(activeId)}
-            >
-              <Trash2 className="size-4" />
-            </Button>
+            <>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 text-muted-foreground hover:text-primary"
+                aria-label="Export this chat"
+                onClick={() => void exportConversation(activeId)}
+              >
+                <Download className="size-4" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 text-muted-foreground hover:text-destructive"
+                aria-label="Delete this chat"
+                onClick={() => void deleteChat(activeId)}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            </>
           ) : null}
         </header>
 
@@ -839,6 +892,18 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
             </button>
           </div>
         ) : null}
+
+        {/* ── Search within this conversation ── */}
+        <div className="border-b border-border/50 px-4 py-2 flex items-center gap-2">
+          <Search className="size-3 text-muted-foreground" />
+          <Input
+            value={messageSearch}
+            onChange={event => setMessageSearch(event.target.value)}
+            placeholder="Search in this conversation…"
+            className="flex-1 h-8 rounded-full pl-8 text-[0.7rem] bg-transparent"
+            aria-label="Search in conversation"
+          />
+        </div>
 
         <MessageScrollerProvider autoScroll defaultScrollPosition="end">
           <MessageScroller>
@@ -877,7 +942,7 @@ export function AIChat({ user, profile }: { user: { id: string }; profile: { use
                   </Empty>
                 </div>
               ) : (
-                messages.map((message, index) => {
+                filteredMessages.map((message, index) => {
                   const own = message.role === "user"
                   const isEditing = editMessageId === message.id
                   const isLast = index === messages.length - 1

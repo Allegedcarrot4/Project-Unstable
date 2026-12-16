@@ -12,7 +12,7 @@ import type { User as AuthUser } from "@supabase/supabase-js";
 interface ExtendedProfile {
   id: string;
   username: string;
-  avatar_url?: string;
+  avatar_url: string | null;
 }
 
 interface DMConversation {

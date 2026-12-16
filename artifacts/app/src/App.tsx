@@ -4,7 +4,7 @@ import { motion, AnimatePresence, useMotionValue, useSpring, useVelocity, useTra
 import { useMotionTokens, useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
-import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick, Blocks, Undo, Redo, Scissors, Clipboard, Code } from "lucide-react";
+import { Gamepad, MessageCircle, Settings, Atom, House, Zap, Mic, ThumbsUp, ThumbsDown, Flame, Laugh, Heart, Volume2, VolumeX, RefreshCw, RotateCw, Wrench, Maximize, EllipsisVertical, Columns2, Layers, ArrowLeft, ArrowRight, ArrowLeftRight, ArrowUpDown, GripVertical, GripHorizontal, PanelLeftClose, PanelLeft, ChevronLeft, ChevronRight, Swords, Puzzle, Car, Ghost, Users, User as UserIcon, X, Clock, History as HistoryIcon, Bookmark, Download, Trash2, ExternalLink, Globe, Settings2, Star, Shield, Copy, Pencil, Send, QrCode, EyeOff, Pin, Plus, CirclePlus, MemoryStick, Blocks, Undo, Redo, Scissors, Clipboard, Code, Search } from "lucide-react";
 
 import { ErrorScreen } from "./components/ErrorScreen";
 import { DownloadIndicator } from "./components/DownloadIndicator";
@@ -238,6 +238,11 @@ interface Settings {
   // SSH settings
   sshWasmPath: string;
   sshWasmExecPath: string;
+  // Startup behavior
+  /** What to do when Unstable opens: "newtab", "continue", or "specific". */
+  startupBehavior: "newtab" | "continue" | "specific";
+  /** URLs to open on startup when startupBehavior === "specific". */
+  startupPages: string[];
 }
 interface Shortcut { id: string; name: string; url: string; favicon: string; }
 
@@ -355,6 +360,8 @@ const DEFAULT_SETTINGS: Settings = {
   pinnedTabsToSidebar: true,
   sshWasmPath: "/assets/lunassh.wasm",
   sshWasmExecPath: "/assets/wasm_exec.js",
+  startupBehavior: "newtab",
+  startupPages: [],
 };
 
 const CLOAK_PRESETS: Record<CloakId, { label: string; title: string; favicon: string }> = {
@@ -624,6 +631,8 @@ function loadSettings(): Settings {
       pinnedTabsToSidebar: parsed.pinnedTabsToSidebar ?? true,
       sshWasmPath: typeof parsed.sshWasmPath === "string" ? parsed.sshWasmPath : "/assets/lunassh.wasm",
       sshWasmExecPath: typeof parsed.sshWasmExecPath === "string" ? parsed.sshWasmExecPath : "/assets/wasm_exec.js",
+      startupBehavior: (parsed.startupBehavior ?? "newtab") as "newtab" | "continue" | "specific",
+      startupPages: Array.isArray(parsed.startupPages) ? parsed.startupPages.filter((p: unknown): p is string => typeof p === "string") : [],
     };
   } catch { return DEFAULT_SETTINGS; }
 }
@@ -1836,6 +1845,104 @@ function PrivacyPage() {
   );
 }
 
+function ViewSourcePage({ tab }: { tab: Tab }) {
+  const [source, setSource] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [lineWrap, setLineWrap] = useState(true);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      if (!tab.url.startsWith("unstable://view-source")) return;
+      const qs = tab.url.split("?")[1] ?? "";
+      const params = new URLSearchParams(qs);
+      const encodedUrl = params.get("url");
+      if (!encodedUrl) { setError("No URL provided"); setLoaded(true); return; }
+      const decodedUrl = decodeURIComponent(encodedUrl);
+
+      try {
+        const res = await fetch(`/api/source/fetch?url=${encodeURIComponent(decodedUrl)}`);
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setError(data.error ?? `Failed to fetch source (${res.status})`);
+          setLoaded(true);
+          return;
+        }
+        const data = await res.json() as { url?: string; status?: number; content?: string };
+        setSource(data.content ?? "");
+        setLoaded(true);
+      } catch (err) {
+        setError(String((err as Error)?.message ?? "fetch failed"));
+        setLoaded(true);
+      }
+      return () => { cancelled = true; };
+    }
+    void load();
+  }, [tab.url]);
+
+  if (error) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", background: "#0d0d0d", fontFamily: "'Space Grotesk', sans-serif" }}
+      >
+        <p style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.4)", marginBottom: "1rem" }}>{error}</p>
+        <button onClick={() => { setError(null); setLoaded(false); }} style={{ background: "none", border: "1px solid #333", color: "rgba(255,255,255,0.6)", padding: "0.4rem 0.8rem", borderRadius: "8px", cursor: "pointer", fontSize: "0.68rem" }}>Retry</button>
+      </motion.div>
+    );
+  }
+
+  if (!loaded) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: "#0d0d0d", fontFamily: "'Space Grotesk', sans-serif", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem" }}
+      >Loading source…</motion.div>
+    );
+  }
+
+  const displayUrl = tab.url.split("?url=")[1] ? decodeURIComponent(tab.url.split("?url=")[1]) : "";
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      style={{ height: "100%", background: "#0d0d0d", fontFamily: "'Space Grotesk', sans-serif", fontSize: "0.68rem", lineHeight: 1.4, padding: "1rem" }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1rem", padding: "0 1rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+          <span style={{ fontSize: "0.55rem", letterSpacing: "0.25em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)" }}>view source</span>
+          <span style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.4)", wordBreak: "break-all", flex: 1, maxWidth: "60%" }}>{displayUrl}</span>
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", cursor: "pointer", fontSize: "0.68rem", color: "rgba(255,255,255,0.5)" }}>
+          <input type="checkbox" checked={lineWrap} onChange={e => setLineWrap(e.target.checked)} style={{ accentColor: "#e8e8e8" }} />
+          Line wrap
+        </label>
+      </div>
+
+      <div style={{ padding: "0 1rem" }}>
+        <pre style={{
+          margin: 0,
+          whiteSpace: lineWrap ? "pre-wrap" : "pre",
+          overflowX: lineWrap ? "auto" : "auto",
+          background: "rgba(255,255,255,0.03)",
+          border: "1px solid rgba(255,255,255,0.06)",
+          borderRadius: "10px",
+          padding: "1rem",
+          color: "#e8e8e8",
+          fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+          fontSize: "0.62rem",
+          height: "calc(100% - 3rem)",
+          overflow: "auto",
+        }}>{source}</pre>
+      </div>
+    </motion.div>
+  );
+}
+
 // ─── Settings page ────────────────────────────────────────────────────────────
 
 const SETTINGS_INPUT_BASE: React.CSSProperties = {
@@ -1855,8 +1962,15 @@ const SETTINGS_CODE_STYLE: React.CSSProperties = {
   padding: "0.05rem 0.3rem", color: "rgba(255,255,255,0.5)",
 };
 
+/** Renders its children only when the section matches the active settings search (or when there is no search). */
+function FilteredSection({ match, children }: { match: boolean; children: React.ReactNode }) {
+  if (!match) return null;
+  return <>{children}</>;
+}
+
 function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, frontendOnly = false }: { settings: Settings; onSettingsChange: (s: Settings) => void; onLogout?: () => void; onNavigate?: (url: string) => void; frontendOnly?: boolean }) {
   const [recording, setRecording] = useState<string | null>(null);
+  const [settingsSearch, setSettingsSearch] = useState("");
   const [customSiteName, setCustomSiteName] = useState("");
   const [customSiteUrl, setCustomSiteUrl] = useState("");
   const [siteError, setSiteError] = useState("");
@@ -1908,6 +2022,14 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
 
   const catIds = ["appearance", "privacy", "controls", "advanced"] as const;
   const catLabels: Record<string, string> = { appearance: "Appearance", privacy: "Privacy", controls: "Controls", advanced: "Advanced" };
+
+  function sectionMatches(label: string, terms: string[]): boolean {
+    const q = settingsSearch.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = [label, ...terms].join(" ").toLowerCase();
+    return haystack.includes(q);
+  }
+
   function scrollToCat(id: string) {
     const el = document.getElementById(`settings-${id}`);
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1918,14 +2040,30 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       id="settings-scroll"
-      style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif" }}
+      style={{ height: "100%", width: "100%", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif" }}
     >
-      <div style={{ display: "flex", maxHeight: "90%", borderRadius: "0", border: "1px solid rgba(255,255,255,0.06)", overflow: "hidden", background: "var(--t-bg)" }}>
+      <div style={{ display: "flex", height: "100%", width: "100%", borderRadius: "0", border: "1px solid rgba(255,255,255,0.06)", overflow: "hidden", background: "var(--t-bg)" }}>
       <div style={{
-        width: 160, flexShrink: 0, borderRight: "1px solid rgba(255,255,255,0.06)", padding: "2.5rem 0",
+        width: 160, flexShrink: 0, borderRight: "1px solid rgba(255,255,255,0.06)", padding: "1.5rem 0",
         display: "flex", flexDirection: "column", gap: "0.15rem", alignItems: "stretch", overflowY: "auto",
       }}>
-        <p style={{ fontSize: "0.55rem", letterSpacing: "0.25em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", margin: "0 1.25rem 1rem 1.25rem" }}>unstable</p>
+        <div style={{ padding: "0 1rem 0.75rem 1rem" }}>
+          <p style={{ fontSize: "0.55rem", letterSpacing: "0.25em", textTransform: "uppercase", color: "rgba(255,255,255,0.18)", margin: "0 0 0.75rem 0" }}>unstable</p>
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              autoFocus
+              value={settingsSearch}
+              onChange={e => setSettingsSearch(e.target.value)}
+              placeholder="Search settings…"
+              style={{
+                width: "100%", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.08)",
+                borderRadius: "10px", color: "var(--t-text)", padding: "0.45rem 0.5rem 0.45rem 2rem", fontSize: "0.68rem",
+                fontFamily: "'Space Grotesk', sans-serif", outline: "none",
+              }}
+            />
+          </div>
+        </div>
         {catIds.map(id => (
           <motion.button key={id} whileHover={{ color: "rgba(255,255,255,0.7)", background: "rgba(255,255,255,0.03)", x: 2 }} whileTap={{ scale: 0.97 }}
           transition={{ type: "spring", stiffness: 550, damping: 30, restSpeed: 10 }} onClick={() => scrollToCat(id)} style={{
@@ -1936,7 +2074,7 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         ))}
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "2.5rem 2rem", maxWidth: 560 }}>
+      <div style={{ flex: 1, overflowY: "auto", padding: "1.5rem 2rem" }}>
 
       <div id="settings-appearance">
       <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.5rem", marginTop: 0 }}>
@@ -2287,6 +2425,59 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
         <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0.2rem 0 0", lineHeight: 1.5 }}>
           Show a confirmation dialog when attempting to leave or close the site.
         </p>
+      </motion.section>
+
+      <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28 }} style={{ marginBottom: "2.5rem" }}>
+        <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.85rem", marginTop: 0 }}>startup behavior</p>
+        <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0 0 1rem", lineHeight: 1.5 }}>
+          Choose what Unstable does when it opens.
+        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+          {[
+            { id: "newtab" as const, label: "Open the new tab page" },
+            { id: "continue" as const, label: "Continue where you left off" },
+            { id: "specific" as const, label: "Open a specific page or set of pages" },
+          ].map(opt => (
+            <div key={opt.id} style={{ display: "flex", alignItems: "center", gap: "0.75rem", cursor: "pointer" }}>
+              <div onClick={() => onSettingsChange({ ...settings, startupBehavior: opt.id })} style={{ position: "relative", width: "36px", height: "20px", background: settings.startupBehavior === opt.id ? "#e8e8e8" : "#222", borderRadius: "10px", cursor: "pointer", transition: "all 0.2s", flexShrink: 0 }}>
+                <motion.div animate={{ left: settings.startupBehavior === opt.id ? "18px" : "2px" }} transition={{ type: "spring", stiffness: 500, damping: 30 }} style={{ position: "absolute", top: "2px", width: "16px", height: "16px", background: settings.startupBehavior === opt.id ? "#0d0d0d" : "#555", borderRadius: "50%" }} />
+              </div>
+              <span style={{ fontSize: "0.7rem", color: settings.startupBehavior === opt.id ? "var(--t-text)" : "rgba(255,255,255,0.45)" }}>{opt.label}</span>
+            </div>
+          ))}
+        </div>
+        <p style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.45)" }}>{settings.startupBehavior === "newtab" ? "New tab page" : settings.startupBehavior === "continue" ? "Restore previous session" : `Open ${settings.startupPages.length} specific page${settings.startupPages.length !== 1 ? "s" : ""}`}</p>
+        {settings.startupBehavior === "specific" && (
+          <>
+            <label style={{ display: "block", fontSize: "0.6rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)", margin: "0.6rem 0 0.4rem 0" }}>Specific pages</label>
+            <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.5rem" }}>
+              <input
+                value=""
+                onChange={e => {
+                  let v = e.target.value.trim();
+                  if (!v) return;
+                  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = "https://" + v;
+                  onSettingsChange({ ...settings, startupPages: [...settings.startupPages, v] });
+                }}
+                placeholder="https://example.com"
+                style={{ ...inputBase, flex: 1 }}
+              />
+              <motion.button
+                onClick={() => {}}
+                style={{ background: "none", border: "1px solid var(--t-border-light)", color: "var(--t-text-secondary)", padding: "0.4rem 0.6rem", cursor: "pointer", borderRadius: "10px" }}
+              >+</motion.button>
+            </div>
+            {settings.startupPages.map((url, i) => (
+              <div key={i} style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginBottom: "0.25rem" }}>
+                <span style={{ flex: 1, fontSize: "0.68rem", color: "rgba(255,255,255,0.6)", overflow: "hidden", textOverflow: "ellipsis" }}>{url}</span>
+                <motion.button
+                  onClick={() => onSettingsChange({ ...settings, startupPages: settings.startupPages.filter((_, j) => j !== i) })}
+                  style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", cursor: "pointer", padding: "0.2rem" }}
+                >×</motion.button>
+              </div>
+            ))}
+          </>
+        )}
       </motion.section>
       </div>
 
@@ -4866,91 +5057,103 @@ function BrowserApp({
     const { type, src, href } = menu;
     const items: ContextMenuItem[] = [];
 
-    if (type === "image") {
-      items.push(
-        { label: "Open image in new tab", icon: <ExternalLink size={12} />, onClick: () => {
-          const url = src || href || "";
-          if (!url) return;
-          const normalized = normalizeUrl(url, settings.searchEngine);
-          if (!normalized) return;
-          let domain = "";
-          try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
-          let proxyUrl: string;
-          try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
-          const tab: Tab = {
-            ...makeTab(normalized),
-            url: proxyUrl, currentUrl: proxyUrl,
-            title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
-            history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
-          };
-          setTabs(prev => [...prev, tab]);
-          setActiveTabId(tab.id);
-          tabAbortRefs.current[tab.id] = new AbortController();
-        } },
-        { label: "Copy image", icon: <Copy size={12} />, onClick: () => {
-          if (!src) return;
-          (window as any).postMessage({ type: "unstable-context-action", action: "copyImage", payload: { src } }, location.origin);
-        } },
-        { label: "Copy image address", icon: <Copy size={12} />, onClick: () => {
-          if (!src) return;
-          navigator.clipboard.writeText(src);
-        } },
-        { label: "Create qr code for this image", icon: <QrCode size={12} />, onClick: () => {
-          if (!src) return;
-          setQrUrl(src);
-        } },
-      );
-    }
+    const hasImage = type === "image" && Boolean(src);
+    const hasText = type === "text";
+    const hasPage = type === "page";
 
-    if (type === "text") {
-      items.push(
-        { label: "Undo", icon: <Undo size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "undo", payload: {} }, location.origin);
-        } },
-        { label: "Redo", icon: <Redo size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "redo", payload: {} }, location.origin);
-        } },
-        { label: "Cut", icon: <Scissors size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "cut", payload: {} }, location.origin);
-        } },
-        { label: "Copy", icon: <Copy size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "copy", payload: {} }, location.origin);
-        } },
-        { label: "Paste", icon: <Clipboard size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "paste", payload: {} }, location.origin);
-        } },
-        { label: "Paste as plain text", icon: <Clipboard size={12} />, onClick: () => {
-          navigator.clipboard.readText().then(text => {
-            (window as any).postMessage({ type: "unstable-context-action", action: "pasteAsPlainText", payload: { text } }, location.origin);
-          });
-        } },
-        { label: "Select all", icon: <Code size={12} />, onClick: () => {
-          (window as any).postMessage({ type: "unstable-context-action", action: "selectAll", payload: {} }, location.origin);
-        } },
-      );
-    }
+    const liveUrl = activeTab?.currentUrl || activeTab?.url || "";
+    const pageUrl = href || liveUrl;
+    const isProxy = pageUrl.startsWith(SCRAMJET_PREFIX) || pageUrl.startsWith(UV_PREFIX) || pageUrl.includes(location.origin);
+    const decodedUrl = isProxy ? (decodeProxyUrl(pageUrl) || pageUrl) : pageUrl;
 
-    if (type === "page") {
-      const liveUrl = activeTab?.currentUrl || activeTab?.url || "";
-      const pageUrl = href || liveUrl;
-      const isProxy = pageUrl.startsWith(SCRAMJET_PREFIX) || pageUrl.startsWith(UV_PREFIX) || pageUrl.includes(location.origin);
-      const decodedUrl = isProxy ? (decodeProxyUrl(pageUrl) || pageUrl) : pageUrl;
+    /* ── Image actions (always shown; greyed out when not an image) ── */
+    items.push(
+      { label: "Open image in new tab", icon: <ExternalLink size={12} />, disabled: !hasImage, onClick: () => {
+        const url = src || href || "";
+        if (!url) return;
+        const normalized = normalizeUrl(url, settings.searchEngine);
+        if (!normalized) return;
+        let domain = "";
+        try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+        let proxyUrl: string;
+        try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+        const tab: Tab = {
+          ...makeTab(normalized),
+          url: proxyUrl, currentUrl: proxyUrl,
+          title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
+          history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+        };
+        setTabs(prev => [...prev, tab]);
+        setActiveTabId(tab.id);
+        tabAbortRefs.current[tab.id] = new AbortController();
+      } },
+      { label: "Copy image", icon: <Copy size={12} />, disabled: !hasImage, onClick: () => {
+        if (!src) return;
+        (window as any).postMessage({ type: "unstable-context-action", action: "copyImage", payload: { src } }, location.origin);
+      } },
+      { label: "Copy image address", icon: <Copy size={12} />, disabled: !hasImage, onClick: () => {
+        if (!src) return;
+        navigator.clipboard.writeText(src);
+      } },
+      { label: "Create qr code for this image", icon: <QrCode size={12} />, disabled: !hasImage, onClick: () => {
+        if (!src) return;
+        setQrUrl(src);
+      } },
+    );
+    if (hasImage) items.push({ separator: true });
 
-      items.push(
-        { label: "Back", icon: <ArrowLeft size={12} />, onClick: () => { handleBack(); } },
-        { label: "Forward", icon: <ArrowRight size={12} />, onClick: () => { handleForward(); } },
-        { label: "Reload", icon: <RefreshCw size={12} />, onClick: () => { handleReload(); } },
-        { label: "Create qr code for page", icon: <QrCode size={12} />, onClick: () => { setQrUrl(decodedUrl); } },
-        { label: "View page source", icon: <Code size={12} />, onClick: () => {
-          if (!decodedUrl) return;
-          (window as any).postMessage({ type: "unstable-context-action", action: "view-source", payload: { url: decodedUrl } }, location.origin);
-        } },
-        { label: "Inspect", icon: <Maximize size={12} />, onClick: () => {
-          const iframe = iframeRefs.current[activeTabId] ?? iframeRef.current;
-          if (iframe) toggleDevTools();
-        } },
-      );
-    }
+    /* ── Text actions (always shown; greyed out when not text) ── */
+    items.push(
+      { label: "Undo", icon: <Undo size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "undo", payload: {} }, location.origin);
+      } },
+      { label: "Redo", icon: <Redo size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "redo", payload: {} }, location.origin);
+      } },
+      { label: "Cut", icon: <Scissors size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "cut", payload: {} }, location.origin);
+      } },
+      { label: "Copy", icon: <Copy size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "copy", payload: {} }, location.origin);
+      } },
+      { label: "Paste", icon: <Clipboard size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "paste", payload: {} }, location.origin);
+      } },
+      { label: "Paste as plain text", icon: <Clipboard size={12} />, disabled: !hasText, onClick: () => {
+        navigator.clipboard.readText().then(text => {
+          (window as any).postMessage({ type: "unstable-context-action", action: "pasteAsPlainText", payload: { text } }, location.origin);
+        });
+      } },
+      { label: "Select all", icon: <Code size={12} />, disabled: !hasText, onClick: () => {
+        (window as any).postMessage({ type: "unstable-context-action", action: "selectAll", payload: {} }, location.origin);
+      } },
+    );
+    if (hasText) items.push({ separator: true });
+
+    /* ── Page actions (always shown; greyed out when not a page) ── */
+    items.push(
+      { label: "Back", icon: <ArrowLeft size={12} />, disabled: !hasPage || !canBack, onClick: () => { handleBack(); } },
+      { label: "Forward", icon: <ArrowRight size={12} />, disabled: !hasPage || !canForward, onClick: () => { handleForward(); } },
+      { label: "Reload", icon: <RefreshCw size={12} />, disabled: !hasPage, onClick: () => { handleReload(); } },
+      { label: "Create qr code for page", icon: <QrCode size={12} />, disabled: !hasPage, onClick: () => { setQrUrl(decodedUrl); } },
+      { label: "View page source", icon: <Code size={12} />, disabled: !hasPage, onClick: () => {
+        if (!decodedUrl) return;
+        const sourceUrl = `unstable://view-source?url=${encodeURIComponent(decodedUrl)}`;
+        const tab: Tab = {
+          ...makeTab(sourceUrl),
+          url: sourceUrl, currentUrl: sourceUrl,
+          title: "View source", favicon: "",
+          history: [sourceUrl], historyIndex: 0, loading: true, lastProxyUrl: sourceUrl,
+        };
+        setTabs(prev => [...prev, tab]);
+        setActiveTabId(tab.id);
+        tabAbortRefs.current[tab.id] = new AbortController();
+      } },
+      { label: "Inspect", icon: <Maximize size={12} />, disabled: !hasPage, onClick: () => {
+        const iframe = iframeRefs.current[activeTabId] ?? iframeRef.current;
+        if (iframe) toggleDevTools();
+      } },
+    );
 
     return items;
   }
@@ -6637,6 +6840,13 @@ function BrowserApp({
     if (tab.url === "unstable://tos") return <ToSPage />;
     if (tab.url === "unstable://privacy") return <PrivacyPage />;
     if (tab.url === "unstable://blank") return <div style={{ width: "100%", height: "100%", background: "var(--t-bg)" }} />;
+    if (tab.url.startsWith("unstable://view-source")) {
+      return (
+        <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading source...</div>}>
+          <ViewSourcePage tab={tab} />
+        </Suspense>
+      );
+    }
     // Every real internal page is handled above. Anything else on the
     // unstable:// scheme must never reach the iframe: Chrome can't load a
     // non-http scheme and renders "This site can't be reached".

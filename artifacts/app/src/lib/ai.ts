@@ -71,37 +71,50 @@ export async function sendAiChat(
   mode: AIMode
 ): Promise<{ content: string; quota: AiQuotaSnapshot | null }> {
   const headers = await aiRequestHeaders();
-  const res = await fetch("/api/ai/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({
-      mode,
-      messages: messages.map(({ role, content }) => ({ role, content })),
-    }),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch("/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({
+        mode,
+        messages: messages.map(({ role, content }) => ({ role, content })),
+      }),
+      signal: controller.signal,
+    });
 
-  const data = (await res.json().catch(() => null)) as
-    | { content?: string; error?: string; quota?: AiQuotaSnapshot | null }
-    | null;
+    const data = (await res.json().catch(() => null)) as
+      | { content?: string; error?: string; quota?: AiQuotaSnapshot | null }
+      | null;
 
-  if (!res.ok) {
-    const message = data?.error || "The AI request failed.";
-    if (data?.quota) throw new AiQuotaError(message, data.quota);
-    throw new Error(message);
+    if (!res.ok) {
+      const message = data?.error || "The AI request failed.";
+      if (data?.quota) throw new AiQuotaError(message, data.quota);
+      throw new Error(message);
+    }
+    if (!data?.content) throw new Error("The AI response was empty.");
+    return { content: data.content, quota: data.quota ?? null };
+  } finally {
+    clearTimeout(timeoutId);
   }
-  if (!data?.content) throw new Error("The AI response was empty.");
-  return { content: data.content, quota: data.quota ?? null };
 }
 
 /** Today's allowance for the signed-in account, straight from the server. */
 export async function fetchAiQuota(): Promise<AiQuotaSnapshot | null> {
   const headers = await aiRequestHeaders();
-  const res = await fetch("/api/ai/quota", { headers, cache: "no-store" });
-  const data = (await res.json().catch(() => null)) as
-    | { quota?: AiQuotaSnapshot | null }
-    | null;
-  if (!res.ok) return null;
-  return data?.quota ?? null;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch("/api/ai/quota", { headers, cache: "no-store", signal: controller.signal });
+    const data = (await res.json().catch(() => null)) as
+      | { quota?: AiQuotaSnapshot | null }
+      | null;
+    if (!res.ok) return null;
+    return data?.quota ?? null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 /**
