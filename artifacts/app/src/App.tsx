@@ -6978,8 +6978,9 @@ function BrowserApp({
               // Right-click anywhere inside the proxied page: classify what was
               // clicked and ask the parent shell to show the context menu there.
               // Links still flow into the menu (Ctrl+click keeps opening directly).
-              doc.addEventListener("contextmenu", (e: MouseEvent) => {
+              const handleContextMenu = (e: MouseEvent) => {
                 e.preventDefault();
+                e.stopImmediatePropagation();
                 const target = e.target as HTMLElement;
                 let menuType: "image" | "text" | "page" | "link" = "page";
                 let src: string | undefined;
@@ -7020,7 +7021,11 @@ function BrowserApp({
                     "*"
                   );
                 } catch { /* ignore */ }
-              });
+              };
+              // Capture phase: runs before site scripts (Discord etc.) can
+              // stopImmediatePropagation / preventDefault in bubbling phase.
+              doc.addEventListener("contextmenu", handleContextMenu, { capture: true });
+              win.addEventListener("contextmenu", handleContextMenu, { capture: true });
             }
           } catch {}
 
