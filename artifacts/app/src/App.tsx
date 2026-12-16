@@ -5051,15 +5051,16 @@ function BrowserApp({
   const pathname = (window as unknown as { __cdnGatewayPath?: string }).__cdnGatewayPath || window.location.pathname;
   const isProxyPagePath = pathname.startsWith("/ham/") || pathname.startsWith("/service/") || pathname.startsWith("/baremux/") || pathname.startsWith("/api/") || pathname.startsWith("/return");
 
-  /** Builds the context menu items for content double-clicks (image / text /
-   * page) inside a proxied page, using the same UI as the tab context menu. */
-  function contentMenuItems(menu: { type: "image" | "text" | "page"; x: number; y: number; src?: string; href?: string }): ContextMenuItem[] {
+  /** Builds the context menu items for right-clicks (image / text / page /
+   * link) inside a proxied page, using the same UI as the tab context menu. */
+  function contentMenuItems(menu: { type: "image" | "text" | "page" | "link"; x: number; y: number; src?: string; href?: string }): ContextMenuItem[] {
     const { type, src, href } = menu;
     const items: ContextMenuItem[] = [];
 
     const hasImage = type === "image" && Boolean(src);
     const hasText = type === "text";
     const hasPage = type === "page";
+    const hasLink = type === "link" && Boolean(href);
 
     const liveUrl = activeTab?.currentUrl || activeTab?.url || "";
     const pageUrl = href || liveUrl;
@@ -5101,6 +5102,48 @@ function BrowserApp({
       } },
     );
     if (hasImage) items.push({ separator: true });
+
+    /* ── Link actions (always shown; greyed out when not a link) ── */
+    items.push(
+      { label: "Open link in new tab", icon: <ExternalLink size={12} />, disabled: !hasLink, onClick: () => {
+        const url = href || "";
+        if (!url) return;
+        const normalized = normalizeUrl(url, settings.searchEngine);
+        if (!normalized) return;
+        let domain = "";
+        try { domain = new URL(normalized).hostname.replace(/^www./i, "").toLowerCase(); } catch { /* ignore */ }
+        let proxyUrl: string;
+        try { proxyUrl = encodeProxyUrl(normalized, getEffectiveEngine(normalized, settings), settings); } catch { return; }
+        const tab: Tab = {
+          ...makeTab(normalized),
+          url: proxyUrl, currentUrl: proxyUrl,
+          title: domain || normalized, favicon: domain ? faviconUrl(domain) : "",
+          history: [proxyUrl], historyIndex: 0, loading: true, lastProxyUrl: proxyUrl,
+        };
+        setTabs(prev => [...prev, tab]);
+        setActiveTabId(tab.id);
+        tabAbortRefs.current[tab.id] = new AbortController();
+      } },
+      { label: "Copy link address", icon: <Copy size={12} />, disabled: !hasLink, onClick: async () => {
+        const url = href || "";
+        if (!url) return;
+        try {
+          await navigator.clipboard.writeText(url);
+        } catch { /* permission denied or clipboard unavailable */ }
+      } },
+      { label: "Download link", icon: <Download size={12} />, disabled: !hasLink, onClick: () => {
+        const url = href || "";
+        if (!url) return;
+        const normalized = normalizeUrl(url, settings.searchEngine);
+        if (!normalized) return;
+        beginProxyDownload(normalized, "");
+      } },
+      { label: "Create qr code for link", icon: <QrCode size={12} />, disabled: !hasLink, onClick: () => {
+        if (!href) return;
+        setQrUrl(href);
+      } },
+    );
+    if (hasLink) items.push({ separator: true });
 
     /* ── Text actions (always shown; greyed out when not text) ── */
     items.push(
@@ -5266,7 +5309,7 @@ function BrowserApp({
   const toolMenuRef = useRef<HTMLDivElement>(null);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [contentMenu, setContentMenu] = useState<{
-    type: "image" | "text" | "page";
+    type: "image" | "text" | "page" | "link";
     x: number; y: number;
     src?: string; href?: string;
   } | null>(null);
@@ -5697,12 +5740,14 @@ function BrowserApp({
         }
         return;
       }
-      // Context menu requests from proxied iframes (double-click on image /
+      // Context menu requests from proxied iframes (right-click on image /
       // text / page, or ctrl+click on a link).
       if (e.data?.type === "unstable-context-menu" && e.data?.menuType) {
         const menuType = e.data.menuType as "image" | "text" | "page" | "link";
-        // Ctrl+click on a link opens directly in a new unstable tab (no menu).
-        if (menuType === "link") {
+        // Ctrl+click on a link still opens directly in a new unstable tab (no menu).
+        // Right-click on anything always shows the context menu.
+        const isCtrlLink = menuType === "link" && Boolean(e.data.ctrlKey);
+        if (isCtrlLink) {
           const href = String(e.data.href || "");
           if (href) {
             const normalized = normalizeUrl(href, settings.searchEngine);
@@ -6929,6 +6974,52 @@ function BrowserApp({
                 const ae = doc.activeElement;
                 if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || (ae as HTMLElement).isContentEditable)) return;
                 window.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }));
+              });
+              // Right-click anywhere inside the proxied page: classify what was
+              // clicked and ask the parent shell to show the context menu there.
+              // Links still flow into the menu (Ctrl+click keeps opening directly).
+              doc.addEventListener("contextmenu", (e: MouseEvent) => {
+                e.preventDefault();
+                const target = e.target as HTMLElement;
+                let menuType: "image" | "text" | "page" | "link" = "page";
+                let src: string | undefined;
+                let href: string | undefined;
+                if (target.tagName === "IMG") {
+                  menuType = "image";
+                  src = (target as HTMLImageElement).src || undefined;
+                } else {
+                  const anchor = target.closest("a") as HTMLAnchorElement | null;
+                  if (anchor?.href) {
+                    menuType = "link";
+                    href = anchor.href;
+                  } else if (
+                    target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.isContentEditable ||
+                    (() => { try { return !!win.getSelection()?.toString(); } catch { return false; } })()
+                  ) {
+                    menuType = "text";
+                  }
+                }
+                let x = e.clientX;
+                let y = e.clientY;
+                try {
+                  const frame = win.frameElement as HTMLIFrameElement | null;
+                  if (frame) {
+                    const rect = frame.getBoundingClientRect();
+                    x += rect.left;
+                    y += rect.top;
+                  }
+                } catch { /* cross-origin frame: use raw client coords */ }
+                const selectionText = (() => {
+                  try { return win.getSelection()?.toString() || undefined; } catch { return undefined; }
+                })();
+                try {
+                  win.postMessage(
+                    { type: "unstable-context-menu", menuType, x, y, src, href, selectionText, ctrlKey: e.ctrlKey },
+                    "*"
+                  );
+                } catch { /* ignore */ }
               });
             }
           } catch {}
