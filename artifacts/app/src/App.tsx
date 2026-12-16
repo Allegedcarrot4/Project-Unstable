@@ -6980,7 +6980,18 @@ function BrowserApp({
               // Links still flow into the menu (Ctrl+click keeps opening directly).
               const handleContextMenu = (e: MouseEvent) => {
                 e.preventDefault();
-                e.stopImmediatePropagation();
+                // YouTube needs its own scripts to receive contextmenu events
+                // (video context menu, thumbnails, etc.), so don't stop
+                // propagation there. Other sites (Discord) still get blocked.
+                const isYouTube = (() => {
+                  try {
+                    const href = win.location.href || "";
+                    return /youtube\.com|youtu\.be/.test(decodeURIComponent(href));
+                  } catch { return false; }
+                })();
+                if (!isYouTube) {
+                  e.stopImmediatePropagation();
+                }
                 const target = e.target as HTMLElement;
                 let menuType: "image" | "text" | "page" | "link" = "page";
                 let src: string | undefined;
