@@ -85,6 +85,10 @@ export function unrewriteUrl(url: string | URL) {
 	} else if (url.startsWith("mailto:") || url.startsWith("about:") || url.startsWith("file:") || url.startsWith("ftp:")) {
 		return url;
 	} else {
+		// The element traps also see URLs that were never proxied (e.g. a
+		// same-origin script injected by the service worker). Slicing the
+		// prefix off one of those corrupts it, so leave it untouched.
+		if (!url.startsWith(prefixed)) return url;
 		const realUrl = tryCanParseURL(url);
 		if (!realUrl) return url;
 		const decodedHash = codecDecode(realUrl.hash.slice(1));

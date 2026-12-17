@@ -1,10 +1,24 @@
 (function() {
+  // The service worker inserts this tag right after <head> with a src on the
+  // unproxied app origin. Once it has executed the tag is useless, and leaving
+  // it in document.scripts exposes a non-proxied src to page scripts that scan
+  // scripts (e.g. YouTube's bootstrap does new URL(script.src)). Remove it
+  // before site code runs.
+  try {
+    const selfScript = document.currentScript;
+    if (selfScript && /(^|\/)inject\.js(?:[?#]|$)/.test(selfScript.getAttribute("src") || "")) {
+      selfScript.remove();
+    }
+  } catch { /* ignore */ }
   // Run once per document. A second execution used to throw on the
   // `webdriver` defineProperty below and skip every later section.
   if (window.__unstableInjectLoaded) return;
   window.__unstableInjectLoaded = true;
   try {
     const PARENT = window.parent;
+    // Capture before we hide frameElement below: context-menu coordinates need
+    // to be translated from the frame viewport into the host app viewport.
+    const HOST_FRAME = (() => { try { return window.frameElement; } catch { return null; } })();
     const pendingPerms = {};
 
     // ─── 1. WebRTC Leak Blocking ──────────────────────────────────────────
@@ -296,8 +310,16 @@
       if (hasVideo()) {
         // No context menu injection on pages that already have media.
       } else {
-        function postToParent(type, payload) {
+        function postContextMenu(type, payload) {
           try { PARENT.postMessage({ type, ...payload }, "*"); } catch { /* ignore */ }
+        }
+
+        function toShellPoint(e) {
+          try {
+            const r = HOST_FRAME && HOST_FRAME.getBoundingClientRect();
+            if (r) return { x: e.clientX + r.left, y: e.clientY + r.top };
+          } catch { /* ignore */ }
+          return { x: e.clientX, y: e.clientY };
         }
 
         function elementMenuType(el) {
@@ -344,7 +366,8 @@
             payload.href = target.href;
           }
 
-          postToParent("unstable-context-menu", { menuType, x: e.clientX, y: e.clientY, ...payload });
+          const pt = toShellPoint(e);
+          postContextMenu("unstable-context-menu", { menuType, x: pt.x, y: pt.y, ...payload });
         }
 
         function onMousedown(e) {
@@ -356,7 +379,8 @@
             if (anchor && anchor.tagName === "A") {
               e.preventDefault();
               e.stopPropagation();
-              postToParent("unstable-context-menu", { menuType: "link", x: e.clientX, y: e.clientY, href: anchor.href });
+              const pt = toShellPoint(e);
+              postContextMenu("unstable-context-menu", { menuType: "link", x: pt.x, y: pt.y, href: anchor.href });
             }
           }
         }
@@ -507,7 +531,14 @@
       } catch { /* history may be locked down */ }
       window.addEventListener("popstate", () => scheduleReport("load"));
       window.addEventListener("hashchange", () => scheduleReport("load"));
-      document.addEventListener("DOMContentLoaded", () => scheduleReport("load"));
+      // Report once the document and the proxy client have finished loading.
+      // An immediate report from a nested proxied frame would hit the parent's
+      // proxied postMessage before this frame's client exists, which throws.
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => scheduleReport("load"));
+      } else {
+        scheduleReport("load");
+      }
       // SPA title updates are the most reliable "navigation settled" signal.
       try {
         const titleEl = document.querySelector("title");
@@ -517,7 +548,6 @@
       } catch { /* ignore */ }
       // Fallback poll: catches redirects/SPA routes that skip the hooks above.
       setInterval(reportLocation, 1000);
-      reportLocation();
     } catch (e) { console.warn("[unstable-inject] navigation reporting error:", e); }
   } catch (e) { console.warn("[unstable-inject] error:", e); }
 })();

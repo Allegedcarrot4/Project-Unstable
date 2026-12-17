@@ -1,6 +1,6 @@
 // Cache-busting version: bump this whenever eggs/scramjet.all.js changes so an
 // installed worker re-fetches the bundle instead of reusing its HTTP cache.
-importScripts('/eggs/scramjet.all.js?v=3');
+importScripts('/eggs/scramjet.all.js?v=5');
 const { ScramjetServiceWorker } = $scramjetLoadWorker();
 
 let sw = null;
@@ -151,7 +151,7 @@ function isAdRequest(url) {
 // Absolute URL: proxied documents often carry a <base href="https://site/">
 // (Scramjet inserts one), so a root-relative "/inject.js" resolves against the
 // real site and 404s instead of loading from the proxy origin.
-const INJECT_SRC = new URL("inject.js", self.location.href).href;
+const INJECT_SRC = new URL("inject.js?v=2", self.location.href).href;
 
 // The Scramjet HTML rewriter keeps raw entity text (`&amp;`) in URL attributes
 // and then percent-encodes it into the proxy URL (`%26amp%3B`). Google's sign-in

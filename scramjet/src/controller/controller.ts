@@ -134,6 +134,7 @@ export class ScramjetController extends EventTarget {
 	decodeUrl(url: string | URL) {
 		if (url instanceof URL) url = url.toString();
 		const prefixed = location.origin + config.prefix;
+		if (!url.startsWith(prefixed)) return url;
 
 		return codecDecode(url.slice(prefixed.length));
 	}

@@ -259,7 +259,7 @@ async function stripResponseHeaders(response) {
 // Absolute URL: proxied documents often carry a <base href="https://site/">
 // (Scramjet/UV insert one), so a root-relative "/inject.js" resolves against
 // the real site and 404s instead of loading from the proxy origin.
-const INJECT_SRC = new URL("inject.js", self.location.href).href;
+const INJECT_SRC = new URL("inject.js?v=2", self.location.href).href;
 
 // Repair double-encoded URL separators left by the rewriter (see s_sw.js).
 function repairUrlEntities(text) {

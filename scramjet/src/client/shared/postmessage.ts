@@ -39,6 +39,30 @@ export default function (client: ScramjetClient) {
 				const callerGlobalThisProxied: Self = Function("return globalThis")();
 				const callerClient = callerGlobalThisProxied[SCRAMJETCLIENT];
 
+				if (!callerClient) {
+					// The sender is outside the proxy context (for example, the
+					// host shell posting a control message into the frame). There
+					// is no proxied origin to wrap the message with, so deliver it
+					// natively rather than throwing in the trap. The call has to
+					// run through the caller's realm, otherwise the native
+					// postMessage records this frame as MessageEvent.source
+					// instead of the actual sender.
+					try {
+						const callNative = Function(
+							"fn",
+							"self",
+							"args",
+							"return Reflect.apply(fn, self, args)"
+						);
+						ctx.return(callNative(ctx.fn, ctx.this, ctx.args));
+						return;
+					} catch {
+						// Fall through to the same-realm call below.
+					}
+					ctx.call();
+					return;
+				}
+
 				// this WOULD be enough but the source argument of MessageEvent has to return the caller's window
 				// and if we just call it normally it would be coming from here, which WILL NOT BE THE CALLER'S because the accessor is from the parent
 				// so with the stolen function we wrap postmessage so the source will truly be the caller's window (remember that function is scramjet's!!!)

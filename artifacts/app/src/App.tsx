@@ -6979,6 +6979,9 @@ function BrowserApp({
               // clicked and ask the parent shell to show the context menu there.
               // Links still flow into the menu (Ctrl+click keeps opening directly).
               const handleContextMenu = (e: MouseEvent) => {
+                // inject.js handles this first on ordinary pages. Only take
+                // over when it bailed out (media/canvas) or was torn down.
+                if (e.defaultPrevented) return;
                 e.preventDefault();
                 // YouTube needs its own scripts to receive contextmenu events
                 // (video context menu, thumbnails, etc.), so don't stop
@@ -7027,9 +7030,12 @@ function BrowserApp({
                   try { return win.getSelection()?.toString() || undefined; } catch { return undefined; }
                 })();
                 try {
-                  win.postMessage(
+                  // Deliver to the app shell itself. Posting on the iframe's
+                  // contentWindow sends the message into the proxied page
+                  // (through Scramjet's postMessage trap) instead.
+                  window.postMessage(
                     { type: "unstable-context-menu", menuType, x, y, src, href, selectionText, ctrlKey: e.ctrlKey },
-                    "*"
+                    location.origin
                   );
                 } catch { /* ignore */ }
               };
