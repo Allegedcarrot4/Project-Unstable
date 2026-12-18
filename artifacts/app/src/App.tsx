@@ -368,7 +368,16 @@ const DEFAULT_SETTINGS: Settings = {
   searchEngine: "duckduckgo",
   adblockEnabled: true,
   codec: "xor",
-  siteEngineOverrides: {},
+  siteEngineOverrides: {
+    "www.google.com": "uv",
+    "google.com": "uv",
+    "search.brave.com": "uv",
+    "www.bing.com": "uv",
+    "bing.com": "uv",
+    "search.yahoo.com": "uv",
+    "yahoo.com": "uv",
+    "duckduckgo.com": "uv",
+  },
   wispRelayUrl: "",
   transportEncryption: false,
   fontObfuscation: false,
@@ -595,28 +604,6 @@ function proxyHeaders(settings: Settings): HeadersInit {
   return h;
 }
 
-/** Rewrite HTML form actions so they submit through the proxy backend instead of directly to origin. */
-function formRewriteScript(proxyBase: string): string {
-  return `(function(){
-    const PROXY_BASE = ${JSON.stringify(proxyBase)};
-    function proxyUrl(u){
-      try { return PROXY_BASE + "?url=" + encodeURIComponent(u); } catch { return u; }
-    }
-    document.querySelectorAll("form").forEach(f => {
-      if (f.dataset.unstableProxied) return;
-      try {
-        const action = f.getAttribute("action");
-        if (!action) return;
-        const abs = new URL(action, document.baseURI).href;
-        if (abs.startsWith(location.origin)) return;
-        f.setAttribute("action", proxyUrl(abs));
-        f.dataset.unstableProxied = "1";
-      } catch {}
-    });
-  })();`;
-}
-
-/** Minify HTML on the frontend for non-proxied same-origin pages. */
 function minifyHtmlFrontend(text: string): string {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
@@ -671,7 +658,7 @@ function loadSettings(): Settings {
       searchEngine: parsed.searchEngine ?? "duckduckgo",
       adblockEnabled: parsed.adblockEnabled ?? true,
       codec: (parsed.codec ?? "xor") as CodecType,
-      siteEngineOverrides: parsed.siteEngineOverrides ?? {},
+      siteEngineOverrides: { ...DEFAULT_SETTINGS.siteEngineOverrides, ...(typeof parsed.siteEngineOverrides === "object" && parsed.siteEngineOverrides !== null ? parsed.siteEngineOverrides : {}) },
       wispRelayUrl: typeof parsed.wispRelayUrl === "string" ? parsed.wispRelayUrl : "",
       transportEncryption: parsed.transportEncryption ?? false,
       fontObfuscation: parsed.fontObfuscation ?? true,
@@ -6900,11 +6887,6 @@ const framePlugins: FramePlugin[] = useMemo(() => [
                   meta.content = "no-referrer";
                   doc.head?.appendChild(meta);
                 }
-                // 3. Form action rewriting through proxy backend
-                const proxyBase = location.origin + "/api/source/fetch";
-                const formScript = doc.createElement("script");
-                formScript.textContent = formRewriteScript(proxyBase);
-                doc.head?.appendChild(formScript);
               } catch { /* injection failed: continue without compatibility scripts */ }
 
               doc.addEventListener("keydown", (e: KeyboardEvent) => {
