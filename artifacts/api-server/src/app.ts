@@ -38,8 +38,7 @@ export const bare2 = createBareServer("/api/cdn2/", { logErrors: false, blockLoc
 export const bare3 = createBareServer("/api/cdn3/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
 export const bare4 = createBareServer("/api/cdn4/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
 export const bare5 = createBareServer("/api/cdn5/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bare6 = createBareServer("/baremux/", { logErrors: false, blockLocal: false, httpAgent, httpsAgent, connectionLimiter: { maxConnectionsPerIP: 200 } });
-export const bares = [bare1, bare2, bare3, bare4, bare5, bare6];
+export const bares = [bare1, bare2, bare3, bare4, bare5];
 
 type WispHandler = (req: IncomingMessage, socket: any, head?: Buffer) => void;
 export let wispHandler: WispHandler | null = null;
@@ -144,6 +143,14 @@ const bareModDist = resolvePkgDist("@mercuryworkshop/bare-as-module3");
 await app.register(fastifyStatic, {
   root: bareModDist,
   prefix: "/api/baremod/",
+  decorateReply: false,
+});
+
+// Serve bare-mux worker script for SharedWorker connections
+const bareMuxDist = resolvePkgDist("@mercuryworkshop/bare-mux");
+await app.register(fastifyStatic, {
+  root: bareMuxDist,
+  prefix: "/baremux/",
   decorateReply: false,
 });
 
