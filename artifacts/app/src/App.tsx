@@ -224,7 +224,6 @@ interface Settings {
   fontObfuscation: boolean;
   uiScale: number;
   confirmLeave: boolean;
-  magicCursorEnabled: boolean;
   statusBarEnabled: boolean;
   newtabMode: "mue" | "legacy";
   verticalTabs: boolean;
@@ -243,6 +242,8 @@ interface Settings {
   startupBehavior: "newtab" | "continue" | "specific";
   /** URLs to open on startup when startupBehavior === "specific". */
   startupPages: string[];
+  /** Which frame plugins are enabled, keyed by plugin id. */
+  framePlugins: Record<string, boolean>;
 }
 interface Shortcut { id: string; name: string; url: string; favicon: string; }
 
@@ -268,6 +269,21 @@ interface Tab {
    * redirect never re-mounts the frame.
    */
   currentUrl?: string;
+}
+
+/** A frame plugin can hook into a proxied page's iframe after it loads,
+ * mirroring scramjet v3's ManagedPlugin pattern. Plugins are toggled via
+ * settings and receive the iframe element to set up per-frame behavior
+ * (magic cursor, context menu injection, etc.) without touching core logic.
+ */
+interface FramePlugin {
+  id: string;
+  /** Human-readable label shown in settings. */
+  label: string;
+  /** Install the plugin into the given iframe. Return a teardown function if needed. */
+  install: (iframe: HTMLIFrameElement) => (() => void) | void;
+  /** Whether the plugin is enabled by default. */
+  defaultEnabled: boolean;
 }
 
 interface Profile {
@@ -350,7 +366,6 @@ const DEFAULT_SETTINGS: Settings = {
   fontObfuscation: false,
   uiScale: 1,
   confirmLeave: false,
-  magicCursorEnabled: false,
   statusBarEnabled: false,
   newtabMode: "legacy",
   verticalTabs: false,
@@ -362,6 +377,7 @@ const DEFAULT_SETTINGS: Settings = {
   sshWasmExecPath: "/assets/wasm_exec.js",
   startupBehavior: "newtab",
   startupPages: [],
+  framePlugins: {},
 };
 
 const CLOAK_PRESETS: Record<CloakId, { label: string; title: string; favicon: string }> = {
@@ -605,7 +621,6 @@ function loadSettings(): Settings {
       fontObfuscation: parsed.fontObfuscation ?? true,
       uiScale: typeof parsed.uiScale === "number" ? parsed.uiScale : 1,
       confirmLeave: parsed.confirmLeave ?? false,
-      magicCursorEnabled: parsed.magicCursorEnabled ?? false,
       statusBarEnabled: parsed.statusBarEnabled ?? false,
       newtabMode: parsed.newtabMode ?? "legacy",
       verticalTabs: parsed.verticalTabs ?? false,
@@ -633,6 +648,7 @@ function loadSettings(): Settings {
       sshWasmExecPath: typeof parsed.sshWasmExecPath === "string" ? parsed.sshWasmExecPath : "/assets/wasm_exec.js",
       startupBehavior: (parsed.startupBehavior ?? "newtab") as "newtab" | "continue" | "specific",
       startupPages: Array.isArray(parsed.startupPages) ? parsed.startupPages.filter((p: unknown): p is string => typeof p === "string") : [],
+      framePlugins: typeof parsed.framePlugins === "object" && parsed.framePlugins !== null ? parsed.framePlugins : {},
     };
   } catch { return DEFAULT_SETTINGS; }
 }
@@ -1261,124 +1277,6 @@ function useDeploymentMode(): "detecting" | DeploymentMode {
     return () => { cancelled = true; unsubscribe(); };
   }, [mode]);
   return mode;
-}
-
-// ─── Magic Cursor ─────────────────────────────────────────────────────────────
-
-function MagicCursor({ suppressed }: { suppressed?: boolean }) {
-  const mouseX = useMotionValue(0);
-  const mouseY = useMotionValue(0);
-
-  const springConfig = { damping: 40, stiffness: 1200 };
-  const cursorX = useSpring(mouseX, springConfig);
-  const cursorY = useSpring(mouseY, springConfig);
-  const cursorTipX = useTransform(cursorX, v => v - 5.5);
-  const cursorTipY = useTransform(cursorY, v => v - 20.5);
-
-  const spinControls = useAnimation();
-  const [isHovering, setIsHovering] = useState(false);
-
-  useEffect(() => {
-    function updateCursorStyle() {
-      let el = document.getElementById("unstable-cursor-global");
-      if (!el) {
-        el = document.createElement("style");
-        el.id = "unstable-cursor-global";
-        document.head.appendChild(el);
-      }
-      el.textContent = suppressed
-        ? "* { cursor: auto !important; }"
-        : "* { cursor: none !important; }";
-    }
-    updateCursorStyle();
-    return () => {
-      const el = document.getElementById("unstable-cursor-global");
-      if (el) el.remove();
-    };
-  }, [suppressed]);
-
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      mouseX.set(e.clientX);
-      mouseY.set(e.clientY);
-    };
-    const handleIframeMouseMove = (e: Event) => {
-      const { clientX, clientY, iframeRect } = (e as CustomEvent).detail;
-      mouseX.set(clientX + iframeRect.left);
-      mouseY.set(clientY + iframeRect.top);
-    };
-
-    const handleHoverEvent = (e: Event) => setIsHovering((e as CustomEvent).detail.hovering);
-    const handleParentOver = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && (target.tagName === "BUTTON" || target.tagName === "A" || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || window.getComputedStyle(target).cursor === "pointer")) {
-        setIsHovering(true);
-      }
-    };
-    const handleParentOut = () => setIsHovering(false);
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("iframe-mousemove", handleIframeMouseMove);
-    window.addEventListener("iframe-hover", handleHoverEvent);
-    window.addEventListener("mouseover", handleParentOver);
-    window.addEventListener("mouseout", handleParentOut);
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("iframe-mousemove", handleIframeMouseMove);
-      window.removeEventListener("iframe-hover", handleHoverEvent);
-      window.removeEventListener("mouseover", handleParentOver);
-      window.removeEventListener("mouseout", handleParentOut);
-    };
-  }, [mouseX, mouseY]);
-
-  useEffect(() => {
-    if (isHovering) {
-      spinControls.start({
-        rotate: [0, 360],
-        transition: { duration: 0.5, ease: "easeInOut" }
-      });
-    } else {
-      spinControls.set({ rotate: 0 });
-    }
-  }, [isHovering, spinControls]);
-
-  if (suppressed) return null;
-
-  return (
-    <>
-      <motion.div
-        animate={spinControls}
-        style={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          x: cursorTipX,
-          y: cursorTipY,
-          pointerEvents: "none",
-          zIndex: 999999,
-        }}
-      >
-        <svg
-          width="24"
-          height="24"
-          viewBox="0 0 24 24"
-          fill="none"
-          style={{
-            filter: "drop-shadow(0 2px 4px rgba(0,0,0,0.5))",
-            display: "block",
-          }}
-        >
-          <path
-            d="M5.5 3.5L5.5 20.5L10.5 15.5H18.5L5.5 3.5Z"
-            fill="white"
-            stroke="white"
-            strokeWidth="1"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </motion.div>
-    </>
-  );
 }
 
 // ─── StatusBar ────────────────────────────────────────────────────────────────
@@ -2555,19 +2453,6 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
             );
           })}
         </div>
-      </motion.section>
-
-      <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.32 }} style={{ marginBottom: "2.5rem" }}>
-        <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: "0.85rem", marginTop: 0 }}>magic cursor</p>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.4rem" }}>
-          <div onClick={() => onSettingsChange({ ...settings, magicCursorEnabled: !settings.magicCursorEnabled })} style={{ position: "relative", width: "36px", height: "20px", background: settings.magicCursorEnabled ? "#e8e8e8" : "#222", borderRadius: "10px", cursor: "pointer", transition: "all 0.2s", flexShrink: 0 }}>
-            <motion.div animate={{ left: settings.magicCursorEnabled ? "18px" : "2px" }} transition={{ type: "spring", stiffness: 500, damping: 30 }} style={{ position: "absolute", top: "2px", width: "16px", height: "16px", background: settings.magicCursorEnabled ? "#0d0d0d" : "#555", borderRadius: "50%" }} />
-          </div>
-          <span style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.45)" }}>{settings.magicCursorEnabled ? "On" : "Off"}</span>
-        </div>
-        <p style={{ fontSize: "0.68rem", color: "rgba(255,255,255,0.3)", margin: "0.2rem 0 0", lineHeight: 1.5 }}>
-          Replace the regular system cursor with Unstable's animated cursor.
-        </p>
       </motion.section>
 
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.34 }} style={{ marginBottom: "2.5rem" }}>
@@ -5293,6 +5178,11 @@ function BrowserApp({
 
   const [fullscreen, setFullscreen] = useState(false);
   const [settings, setSettings] = useState<Settings>(loadSettings);
+
+// ─── Frame plugin registry (mirrors scramjet v3's ManagedPlugin pattern) ───
+const framePlugins: FramePlugin[] = useMemo(() => [
+], []);
+
   const [extensionsOpen, setExtensionsOpen] = useState(false);
   const [extensions, setExtensions] = useState<Extension[]>([]);
   const [extensionsLoading, setExtensionsLoading] = useState(true);
@@ -6065,16 +5955,6 @@ function BrowserApp({
       } catch {}
     }
   }, [settings.searchEngine]);
-
-  useEffect(() => {
-    if (settings.magicCursorEnabled) return;
-    window.dispatchEvent(new CustomEvent("iframe-hover", { detail: { hovering: false } }));
-    for (const iframe of Object.values(iframeRefs.current)) {
-      try {
-        iframe.contentDocument?.getElementById("unstable-cursor-style")?.remove();
-      } catch {}
-    }
-  }, [settings.magicCursorEnabled]);
 
   useEffect(() => {
     function onOver(e: MouseEvent) {
@@ -6944,32 +6824,6 @@ function BrowserApp({
             const win = iframe.contentWindow as any;
             const doc = iframe.contentDocument;
             if (win && doc) {
-              doc.getElementById("unstable-cursor-style")?.remove();
-              const useMagicCursor = settings.magicCursorEnabled;
-              if (useMagicCursor) {
-                const cursorStyle = doc.createElement("style");
-                cursorStyle.id = "unstable-cursor-style";
-                cursorStyle.textContent = "html, body, * { cursor: none !important; }";
-                doc.head.appendChild(cursorStyle);
-                win.addEventListener("mousemove", (e: MouseEvent) => {
-                  const rect = iframe.getBoundingClientRect();
-                  window.dispatchEvent(new CustomEvent("iframe-mousemove", { detail: { clientX: e.clientX, clientY: e.clientY, iframeRect: rect } }));
-                });
-                doc.addEventListener("mousemove", (e: MouseEvent) => {
-                  const rect = iframe.getBoundingClientRect();
-                  window.dispatchEvent(new CustomEvent("iframe-mousemove", { detail: { clientX: e.clientX, clientY: e.clientY, iframeRect: rect } }));
-                });
-                const handleIframeHover = (e: MouseEvent) => {
-                  const target = e.target as HTMLElement;
-                  if (target && (target.tagName === "BUTTON" || target.tagName === "A" || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || win.getComputedStyle(target).cursor === "pointer")) {
-                    window.dispatchEvent(new CustomEvent("iframe-hover", { detail: { hovering: true } }));
-                  } else {
-                    window.dispatchEvent(new CustomEvent("iframe-hover", { detail: { hovering: false } }));
-                  }
-                };
-                win.addEventListener("mouseover", handleIframeHover);
-                win.addEventListener("mouseout", () => window.dispatchEvent(new CustomEvent("iframe-hover", { detail: { hovering: false } })));
-              }
               doc.addEventListener("keydown", (e: KeyboardEvent) => {
                 const ae = doc.activeElement;
                 if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || (ae as HTMLElement).isContentEditable)) return;
@@ -7075,7 +6929,6 @@ function BrowserApp({
 
   return (
     <>
-      {settings.magicCursorEnabled ? <MagicCursor /> : null}
       <DownloadIndicator onOpen={() => handleNavigate("unstable://downloads")} />
     <motion.div
       initial={{ opacity: 0 }}
