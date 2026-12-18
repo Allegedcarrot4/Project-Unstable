@@ -244,6 +244,14 @@ interface Settings {
   startupPages: string[];
   /** Which frame plugins are enabled, keyed by plugin id. */
   framePlugins: Record<string, boolean>;
+  /** Custom user-agent string sent to proxied sites (empty = default browser UA). */
+  userAgent: string;
+  /** How Referer headers are handled: "default", "strip", or "same-origin". */
+  referrerPolicy: "default" | "strip" | "same-origin";
+  /** Minify HTML/CSS/JS proxied responses on the fly. */
+  minifyEnabled: boolean;
+  /** Route file downloads through the proxy backend instead of direct origin. */
+  downloadProxyEnabled: boolean;
 }
 interface Shortcut { id: string; name: string; url: string; favicon: string; }
 
@@ -378,6 +386,10 @@ const DEFAULT_SETTINGS: Settings = {
   startupBehavior: "newtab",
   startupPages: [],
   framePlugins: {},
+  userAgent: "",
+  referrerPolicy: "default",
+  minifyEnabled: false,
+  downloadProxyEnabled: false,
 };
 
 const CLOAK_PRESETS: Record<CloakId, { label: string; title: string; favicon: string }> = {
@@ -569,6 +581,50 @@ function isProxyPath(path: string): boolean {
   return _isProxyPath(path);
 }
 
+// ─── Proxy compatibility helpers ──────────────────────────────────────────────
+
+/** Build fetch headers for proxied requests: spoofed UA + controlled Referer. */
+function proxyHeaders(settings: Settings): HeadersInit {
+  const h: HeadersInit = {};
+  if (settings.userAgent) {
+    h["user-agent"] = settings.userAgent;
+  }
+  if (settings.referrerPolicy === "strip") {
+    h["referer"] = "";
+  }
+  return h;
+}
+
+/** Rewrite HTML form actions so they submit through the proxy backend instead of directly to origin. */
+function formRewriteScript(proxyBase: string): string {
+  return `(function(){
+    const PROXY_BASE = ${JSON.stringify(proxyBase)};
+    function proxyUrl(u){
+      try { return PROXY_BASE + "?url=" + encodeURIComponent(u); } catch { return u; }
+    }
+    document.querySelectorAll("form").forEach(f => {
+      if (f.dataset.unstableProxied) return;
+      try {
+        const action = f.getAttribute("action");
+        if (!action) return;
+        const abs = new URL(action, document.baseURI).href;
+        if (abs.startsWith(location.origin)) return;
+        f.setAttribute("action", proxyUrl(abs));
+        f.dataset.unstableProxied = "1";
+      } catch {}
+    });
+  })();`;
+}
+
+/** Minify HTML on the frontend for non-proxied same-origin pages. */
+function minifyHtmlFrontend(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/>\s+</g, "><")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function barePathForNum(n: number): string {
   return _barePathForNum(n);
 }
@@ -649,6 +705,10 @@ function loadSettings(): Settings {
       startupBehavior: (parsed.startupBehavior ?? "newtab") as "newtab" | "continue" | "specific",
       startupPages: Array.isArray(parsed.startupPages) ? parsed.startupPages.filter((p: unknown): p is string => typeof p === "string") : [],
       framePlugins: typeof parsed.framePlugins === "object" && parsed.framePlugins !== null ? parsed.framePlugins : {},
+      userAgent: typeof parsed.userAgent === "string" ? parsed.userAgent : "",
+      referrerPolicy: ["default", "strip", "same-origin"].includes(parsed.referrerPolicy) ? parsed.referrerPolicy : "default",
+      minifyEnabled: parsed.minifyEnabled ?? false,
+      downloadProxyEnabled: parsed.downloadProxyEnabled ?? false,
     };
   } catch { return DEFAULT_SETTINGS; }
 }
@@ -6793,6 +6853,7 @@ const framePlugins: FramePlugin[] = useMemo(() => [
         src={tab.url}
         style={{ width: "100%", height: "100%", border: "none", display: "block" }}
         allow="fullscreen *;autoplay *;camera *;microphone *;payment *;clipboard-read *;clipboard-write *;encrypted-media *;gamepad *"
+        referrerPolicy={settings.referrerPolicy === "strip" ? "no-referrer" : settings.referrerPolicy === "same-origin" ? "same-origin" : "no-referrer-when-downgrade"}
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-presentation"
         onLoad={() => {
           // Check if this tab's navigation was cancelled
@@ -6824,6 +6885,28 @@ const framePlugins: FramePlugin[] = useMemo(() => [
             const win = iframe.contentWindow as any;
             const doc = iframe.contentDocument;
             if (win && doc) {
+              // ── Proxy compatibility scripts injected into the proxied page ──
+              try {
+                // 1. User-agent spoofing
+                if (settings.userAgent) {
+                  const uaScript = doc.createElement("script");
+                  uaScript.textContent = `(function(){Object.defineProperty(navigator,"userAgent",{get:function(){return ${JSON.stringify(settings.userAgent)};},configurable:true});})();`;
+                  doc.head?.appendChild(uaScript);
+                }
+                // 2. Referrer policy enforcement via meta tag
+                if (settings.referrerPolicy === "strip") {
+                  const meta = doc.createElement("meta");
+                  meta.name = "referrer";
+                  meta.content = "no-referrer";
+                  doc.head?.appendChild(meta);
+                }
+                // 3. Form action rewriting through proxy backend
+                const proxyBase = location.origin + "/api/source/fetch";
+                const formScript = doc.createElement("script");
+                formScript.textContent = formRewriteScript(proxyBase);
+                doc.head?.appendChild(formScript);
+              } catch { /* injection failed: continue without compatibility scripts */ }
+
               doc.addEventListener("keydown", (e: KeyboardEvent) => {
                 const ae = doc.activeElement;
                 if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || (ae as HTMLElement).isContentEditable)) return;
