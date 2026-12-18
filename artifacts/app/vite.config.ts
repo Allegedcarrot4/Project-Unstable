@@ -158,6 +158,10 @@ export default defineConfig({
         changeOrigin: true,
         ws: true,
       },
+      "/baremux": {
+        target: "http://localhost:3001",
+        changeOrigin: true,
+      },
       "/service": {
         target: "http://localhost:3001",
         changeOrigin: true,
