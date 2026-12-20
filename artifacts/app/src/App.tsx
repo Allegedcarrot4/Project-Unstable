@@ -7220,6 +7220,12 @@ function BrowserApp({
               </AnimatePresence>
             </div>
             <div style={{ width: 1, height: 16, background: "#1e1e1e", margin: "0 0.15rem", flexShrink: 0 }} />
+            {settings.adblockEnabled && adblockCount > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "0.15rem", padding: "0 0.2rem", color: "rgba(255,255,255,0.3)", fontSize: "0.55rem", flexShrink: 0 }}>
+                <Shield size={10} />
+                <span style={{ fontVariantNumeric: "tabular-nums" }}>{adblockCount}</span>
+              </div>
+            )}
             <div ref={toolMenuRef} style={{ position: "relative" }}>
               <button onClick={() => setToolMenuOpen(o => !o)} style={btn} {...hov(true)} data-tooltip="Tools" aria-label="Tools">
                 <EllipsisVertical size={15} stroke={!!devToolsOpen[activeTabId] ? "#e8e8e8" : "currentColor"} />
