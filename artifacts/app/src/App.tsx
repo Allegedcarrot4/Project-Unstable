@@ -235,6 +235,10 @@ interface Settings {
   sidebarSitesMigrated?: boolean;
   /** When true, pinned tabs also appear in the sidebar. */
   pinnedTabsToSidebar: boolean;
+  // Referrer control: "default" sends the real referrer, "strip" removes the
+  // Referer header entirely, "origin" rewrites it to just the origin so sites
+  // can't see which page linked them.
+  referrerPolicy: "default" | "strip" | "origin";
   // SSH settings
   sshWasmPath: string;
   sshWasmExecPath: string;
@@ -349,6 +353,7 @@ const DEFAULT_SETTINGS: Settings = {
   transportEncryption: false,
   fontObfuscation: false,
   uiScale: 1,
+  referrerPolicy: "default",
   confirmLeave: false,
   magicCursorEnabled: false,
   statusBarEnabled: false,
@@ -603,6 +608,7 @@ function loadSettings(): Settings {
       wispRelayUrl: typeof parsed.wispRelayUrl === "string" ? parsed.wispRelayUrl : "",
       transportEncryption: parsed.transportEncryption ?? false,
       fontObfuscation: parsed.fontObfuscation ?? true,
+      referrerPolicy: (parsed.referrerPolicy ?? "default") as "default" | "strip" | "origin",
       uiScale: typeof parsed.uiScale === "number" ? parsed.uiScale : 1,
       confirmLeave: parsed.confirmLeave ?? false,
       magicCursorEnabled: parsed.magicCursorEnabled ?? false,
@@ -1845,7 +1851,7 @@ function PrivacyPage() {
   );
 }
 
-function ViewSourcePage({ tab }: { tab: Tab }) {
+function ViewSourcePage({ tab, settings }: { tab: Tab; settings: Settings }) {
   const [source, setSource] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lineWrap, setLineWrap] = useState(true);
@@ -1862,15 +1868,15 @@ function ViewSourcePage({ tab }: { tab: Tab }) {
       const decodedUrl = decodeURIComponent(encodedUrl);
 
       try {
-        const res = await fetch(`/api/source/fetch?url=${encodeURIComponent(decodedUrl)}`);
+        const res = await fetch(`/api/source/fetch?url=${encodeURIComponent(decodedUrl)}&referrerPolicy=${encodeURIComponent(settings.referrerPolicy)}`);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           setError(data.error ?? `Failed to fetch source (${res.status})`);
           setLoaded(true);
           return;
         }
-        const data = await res.json() as { url?: string; status?: number; content?: string };
-        setSource(data.content ?? "");
+        const data = await res.text();
+        setSource(data ?? "");
         setLoaded(true);
       } catch (err) {
         setError(String((err as Error)?.message ?? "fetch failed"));
@@ -2412,6 +2418,30 @@ function SettingsPage({ settings, onSettingsChange, onLogout, onNavigate, fronte
             letterSpacing: "0.08em", textTransform: "uppercase", cursor: "pointer", borderRadius: "10px",
           }}
         >reset panic url</motion.button>
+      </motion.section>
+
+      <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28 }} style={{ marginBottom: "2.5rem" }}>
+        <p style={{ fontSize: "0.6rem", letterSpacing: "0.18em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.85rem", marginTop: 0 }}>referrer control</p>
+        <p style={{ fontSize: "0.68rem", color: "var(--t-text-muted)", margin: "0 0 1rem", lineHeight: 1.5 }}>
+          Controls what the <code style={codeStyle}>Referer</code> header says when Unstable loads a site through the proxy. <code style={codeStyle}>Default</code> sends the real referring page; <code style={codeStyle}>Strip</code> removes the header entirely; <code style={codeStyle}>Origin</code> sends only the site origin so the destination can't see which page linked here.
+        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+          {[
+            { id: "default" as const, label: "Default", desc: "Send the real referring page" },
+            { id: "strip" as const, label: "Strip", desc: "Remove the Referer header entirely" },
+            { id: "origin" as const, label: "Origin", desc: "Send only the site origin" },
+          ].map(opt => (
+            <div key={opt.id} style={{ display: "flex", alignItems: "center", gap: "0.75rem", cursor: "pointer" }}>
+              <div onClick={() => onSettingsChange({ ...settings, referrerPolicy: opt.id })} style={{ position: "relative", width: "36px", height: "20px", background: settings.referrerPolicy === opt.id ? "#e8e8e8" : "#222", borderRadius: "10px", cursor: "pointer", transition: "all 0.2s", flexShrink: 0 }}>
+                <motion.div animate={{ left: settings.referrerPolicy === opt.id ? "18px" : "2px" }} transition={{ type: "spring", stiffness: 500, damping: 30 }} style={{ position: "absolute", top: "2px", width: "16px", height: "16px", background: settings.referrerPolicy === opt.id ? "#0d0d0d" : "#555", borderRadius: "50%" }} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+                <span style={{ fontSize: "0.7rem", color: settings.referrerPolicy === opt.id ? "var(--t-text)" : "rgba(255,255,255,0.45)" }}>{opt.label}</span>
+                <span style={{ fontSize: "0.6rem", color: "rgba(255,255,255,0.35)" }}>{opt.desc}</span>
+              </div>
+            </div>
+          ))}
+        </div>
       </motion.section>
 
       <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.26 }} style={{ marginBottom: "2.5rem" }}>
@@ -6122,11 +6152,12 @@ function BrowserApp({
     };
     msg("ADBLOCK", { enabled: settings.adblockEnabled });
     msg("CODEC", { type: settings.codec });
+    msg("REFERRER", { policy: settings.referrerPolicy });
     // The page's own copy of the UV config is what encodeProxyUrl() uses for
     // /service/ URLs, and it tracks the codec separately from the worker. Set
     // it here too, otherwise the URL codec setting only reached the worker.
     (window as unknown as { __uv$setCodec?: (type: string) => void }).__uv$setCodec?.(settings.codec);
-  }, [settings.adblockEnabled, settings.codec]);
+  }, [settings.adblockEnabled, settings.codec, settings.referrerPolicy]);
 
   // Poll adblock count from service worker
   useEffect(() => {
@@ -6888,7 +6919,7 @@ function BrowserApp({
     if (tab.url.startsWith("unstable://view-source")) {
       return (
         <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading source...</div>}>
-          <ViewSourcePage tab={tab} />
+          <ViewSourcePage tab={tab} settings={settings} />
         </Suspense>
       );
     }

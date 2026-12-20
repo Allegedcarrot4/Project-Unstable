@@ -99,7 +99,19 @@ class UVServiceWorker extends Ultraviolet.EventEmitter {
 					requestCtx.headers.origin = referer.origin;
 				}
 
-				requestCtx.headers.referer = referer.href;
+				// Referrer control policy (default | strip | origin). Applied by
+				// the main page via a message to this service worker.
+				if (typeof self.__uvReferrerPolicy === "string") {
+					if (self.__uvReferrerPolicy === "strip") {
+						delete requestCtx.headers.referer;
+					} else if (self.__uvReferrerPolicy === "origin") {
+						requestCtx.headers.referer = referer.origin;
+					} else {
+						requestCtx.headers.referer = referer.href;
+					}
+				} else {
+					requestCtx.headers.referer = referer.href;
+				}
 			}
 
 			const cookies = (await ultraviolet.cookie.getCookies(db)) || [];
@@ -282,6 +294,12 @@ class UVServiceWorker extends Ultraviolet.EventEmitter {
 			if (crossOriginIsolated) {
 				responseCtx.headers["Cross-Origin-Embedder-Policy"] = "require-corp";
 			}
+
+			// Streamed bodies may change byte count and are already decoded by
+			// the transport, so the origin's content-length/content-encoding
+			// must not be forwarded to the client.
+			delete responseCtx.headers["content-length"];
+			delete responseCtx.headers["content-encoding"];
 
 			this.emit("response", resEvent);
 			if (resEvent.intercepted) return resEvent.returnValue;

@@ -2,6 +2,7 @@ import { ScramjetConfig, ScramjetFlags } from "@/types";
 
 export * from "./cookie";
 export * from "./headers";
+export * from "./http-cache";
 export * from "./htmlRules";
 export * from "./rewriters";
 export * from "./security";

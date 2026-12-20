@@ -250,6 +250,11 @@ async function stripResponseHeaders(response) {
     stripped.delete("x-frame-options");
     stripped.delete("etag");
     stripped.delete("last-modified");
+    // Streamed bodies may change byte count and are already decoded by the
+    // transport, so the origin's content-length/content-encoding must not be
+    // forwarded to the client.
+    stripped.delete("content-length");
+    stripped.delete("content-encoding");
     return new Response(response.body, {
       status: response.status, statusText: response.statusText, headers: stripped,
     });
@@ -434,6 +439,10 @@ self.addEventListener("message", async (event) => {
     // Re-register the UV config functions
     self.__uv$config.encodeUrl = function(s) { return self.__uv$codecs[data.type].encode(s); };
     self.__uv$config.decodeUrl = function(s) { return self.__uv$codecs[data.type].decode(s); };
+  }
+  // Referrer control policy: default | strip | origin
+  if (type === "REFERRER" && typeof data?.policy === "string") {
+    self.__uvReferrerPolicy = data.policy;
   }
   // bare-mux getPort: the requester expects a real bare-mux SharedWorker
   // MessagePort transferred back on the port it sent (not a plain object —

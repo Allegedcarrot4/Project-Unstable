@@ -6,6 +6,7 @@ const { ScramjetServiceWorker } = $scramjetLoadWorker();
 let sw = null;
 let configPromise = null;
 let adblockEnabled = true;
+let scramjetReferrerPolicy = "default";
 
 // ─── Browser identity ────────────────────────────────────────────────────────
 // Scramjet forwards the FetchEvent request headers to the target. Derive the
@@ -72,9 +73,24 @@ function normalizeRequestHeaders(headers) {
       if (wrapped && typeof headers.set === "function") headers.set(key, value);
       else bag[key] = value;
     };
+    const remove = (key) => {
+      if (wrapped && typeof headers.delete === "function") headers.delete(key);
+      else delete bag[key];
+    };
 
     if (REAL_UA && !read("user-agent")) write("user-agent", REAL_UA);
     if (!read("accept-language")) write("accept-language", ACCEPT_LANGUAGE);
+
+    // Referrer control policy: strip removes the Referer entirely; origin
+    // rewrites it to just the origin so the target can't see the linking page.
+    const existingReferer = read("referer");
+    if (existingReferer) {
+      if (scramjetReferrerPolicy === "strip") {
+        remove("referer");
+      } else if (scramjetReferrerPolicy === "origin") {
+        try { write("referer", new URL(existingReferer).origin); } catch { remove("referer"); }
+      }
+    }
 
     const major = chromiumMajor(REAL_UA);
     const existing = String(read("sec-ch-ua") || "");
@@ -261,6 +277,9 @@ function injectFingerprint(response) {
 self.addEventListener('message', (ev) => {
   if (ev.data?.type === 'SKIP_WAITING') self.skipWaiting();
   if (ev.data?.type === 'ADBLOCK') adblockEnabled = !!ev.data?.data?.enabled;
+  if (ev.data?.type === 'REFERRER' && typeof ev.data?.data?.policy === 'string') {
+    scramjetReferrerPolicy = ev.data.data.policy;
+  }
 });
 
 // Defer SW initialization until activate
@@ -314,6 +333,11 @@ self.addEventListener('fetch', (ev) => {
           stripped.delete('x-frame-options');
           stripped.delete('etag');
           stripped.delete('last-modified');
+          // Streamed bodies may change byte count and are already decoded by
+          // the transport, so the origin's content-length/content-encoding must
+          // not be forwarded to the client.
+          stripped.delete('content-length');
+          stripped.delete('content-encoding');
           const isDocument = ev.request.mode === 'navigate' || ev.request.destination === 'document';
           if (isDocument) {
             // Only repair a missing/opaque type. Forcing every document to

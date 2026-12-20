@@ -4,10 +4,11 @@
 
 import { FakeServiceWorker } from "@/worker/fakesw";
 import { handleFetch } from "@/worker/fetch";
-import BareClient from "@mercuryworkshop/bare-mux";
+import BareClient, { BareResponseFetch } from "@mercuryworkshop/bare-mux";
 import { ScramjetConfig, ScramjetDB } from "@/types";
 import { asyncSetWasm } from "@rewriters/wasm";
 import { CookieStore } from "@/shared/cookie";
+import { HttpCache } from "@/shared/http-cache";
 import { openDB } from "idb";
 import { config, loadCodecs, setConfig } from "@/shared";
 import { ScramjetDownload } from "@client/events";
@@ -18,6 +19,8 @@ export * from "./fakesw";
 /**
  * Main `ScramjetServiceWorker` class created by the `$scramjetLoadWorker` factory, which handles routing the proxy and contains the core logic for request interception.
  */
+export type ReferrerPolicy = "default" | "strip" | "origin";
+
 export class ScramjetServiceWorker extends EventTarget {
 	/**
 	 * `BareClient` instance to fetch requests under a chosen proxy transport.
@@ -47,10 +50,31 @@ export class ScramjetServiceWorker extends EventTarget {
 	cookieStore = new CookieStore();
 
 	/**
+	 * HTTP cache (Cache API) shared across frames, storing pre-rewrite upstream
+	 * responses so repeat requests skip the upstream network fetch.
+	 */
+	httpCache = new HttpCache();
+
+	/**
+	 * In-flight upstream fetches keyed by upstream URL (+ method) used for
+	 * single-flight request deduplication. Concurrent GET/HEAD requests for
+	 * the same URL share one upstream fetch; all consumers receive the same
+	 * buffered response. Entries are removed once the fetch settles.
+	 */
+	inflightFetches = new Map<string, Promise<{ buf: ArrayBuffer | null; raw: BareResponseFetch }>>();
+
+	/**
 	 * Fake service worker registrations, so that some sites don't complain.
 	 * This will eventually be replaced with a NestedSW feature under a flag in the future, but this will remain for stability even then.
 	 */
 	serviceWorkers: FakeServiceWorker[] = [];
+
+	/**
+	 * Current referrer policy applied to outgoing proxied requests.
+	 * "default" sends the real referrer, "strip" removes it, "origin" sends
+	 * only the origin.
+	 */
+	referrerPolicy: ReferrerPolicy = "default";
 
 	/**
 	 * Initializes the `BareClient` Scramjet uses to fetch requests under a chosen proxy transport, the cookie jar store for proxifying cookies, and inits the listeners for emulation features and dynamic configs set through the Scramjet Controller.
@@ -68,6 +92,16 @@ export class ScramjetServiceWorker extends EventTarget {
 		})();
 
 		addEventListener("message", async ({ data }: { data: MessageC2W }) => {
+			// Plain (non-scramjet) messages from the page: e.g. REFERRER policy updates.
+			const raw = data as any;
+			if (typeof raw?.type === "string") {
+				const payload: any = raw.data ?? raw;
+				if (raw.type === "REFERRER" && typeof payload?.policy === "string") {
+					this.referrerPolicy = payload.policy;
+				}
+				return;
+			}
+
 			if (!("scramjet$type" in data)) return;
 
 			if ("scramjet$token" in data) {

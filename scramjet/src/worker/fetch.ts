@@ -17,6 +17,7 @@ import {
 import { unrewriteBlob, unrewriteUrl, type URLMeta } from "@rewriters/url";
 import { rewriteJs } from "@rewriters/js";
 import { ScramjetHeaders } from "@/shared/headers";
+import { HttpCache, rebuildBareResponse } from "@/shared/http-cache";
 import { config, flagEnabled } from "@/shared";
 import { rewriteHeaders } from "@rewriters/headers";
 import { rewriteHtml } from "@rewriters/html";
@@ -69,6 +70,54 @@ function isDownload(responseHeaders: object, destination: string): boolean {
 	}
 
 	return false;
+}
+
+/**
+ * Build a single-flight dedup key for an upstream request. Only safe methods
+ * (GET, HEAD) are deduplicated, so the key includes only the upstream URL;
+ * side-effecting methods are handled by `handleFetch` before this is reached.
+ */
+function dedupKey(url: URL, method: string): string {
+	return `${method.toUpperCase()} ${url.href}`;
+}
+
+/**
+ * Run a single-flight upstream fetch for a safe request. Concurrent callers
+ * with the same key share one `Promise<BareResponseFetch>`; each caller gets
+ * its own buffered copy of the body so it can independently read the bytes.
+ * On failure every waiter receives the same rejected promise, and the entry
+ * is removed once the fetch settles so the same URL can be fetched again.
+ *
+ * @param sw - The service worker instance owning the inflight map.
+ * @param key - Dedup key for this request (method + upstream URL).
+ * @param fetchUpstream - The function that performs the upstream fetch.
+ * @returns A promise resolving to `{ buf, raw }` where `buf` is the buffered
+ *   upstream body (or null for null-body statuses) and `raw` is the upstream
+ *   response.
+ */
+async function singleFlightFetch(
+	sw: ScramjetServiceWorker,
+	key: string,
+	fetchUpstream: () => Promise<BareResponseFetch>
+): Promise<{ buf: ArrayBuffer | null; raw: BareResponseFetch }> {
+	const existing = sw.inflightFetches.get(key);
+	if (existing) {
+		return await existing;
+	}
+
+	const promise = (async () => {
+		const raw = await fetchUpstream();
+		const buf = raw.body ? await raw.arrayBuffer() : null;
+		return { buf, raw };
+	})();
+
+	sw.inflightFetches.set(key, promise);
+
+	try {
+		return await promise;
+	} finally {
+		sw.inflightFetches.delete(key);
+	}
 }
 
 export async function handleFetch(
@@ -203,12 +252,43 @@ export async function handleFetch(
 			headers.set(key, value);
 		}
 
+		// Apply the referrer control policy (default | strip | origin) to the
+		// browser-provided Referer before anything else can force it back.
+		const bag: Record<string, string> = headers.headers || headers;
+		const requestReferer = bag["referer"];
+		if (requestReferer) {
+			if (this.referrerPolicy === "strip") {
+				delete bag["referer"];
+			} else if (this.referrerPolicy === "origin") {
+				try {
+					bag["referer"] = new URL(requestReferer).origin;
+				} catch {
+					delete bag["referer"];
+				}
+			}
+		}
+
 		if (client && new URL(client.url).pathname.startsWith(config.prefix)) {
 			// Force referrer/origin for all proxied requests.
 			// Without a real Referer/Origin, some sites render degraded or inconsistent content.
 			const clientURL = new URL(unrewriteUrl(client.url));
 			headers.set("Referer", clientURL.href);
 			headers.set("Origin", clientURL.origin);
+		}
+
+		// Apply the referrer control policy (default | strip | origin).
+		// This runs after any forced referrer so the user's choice always wins.
+		const existingReferer = bag["referer"];
+		if (existingReferer) {
+			if (this.referrerPolicy === "strip") {
+				delete bag["referer"];
+			} else if (this.referrerPolicy === "origin") {
+				try {
+					bag["referer"] = new URL(existingReferer).origin;
+				} catch {
+					delete bag["referer"];
+				}
+			}
 		}
 
 		const cookies = this.cookieStore.getCookies(url, false);
@@ -319,9 +399,62 @@ export async function handleFetch(
 		);
 		this.dispatchEvent(ev);
 
-		const response =
-			(await ev.response) ||
-			((await this.client.fetch(ev.url, {
+		// Attempt to serve from the HTTP cache before hitting the network.
+		// Cache entries are keyed by the unrewritten upstream URL (pre-rewrite),
+		// never the proxy-prefixed one, so the same-origin abort guard below
+		// still applies and two frames can share one cached entry.
+		const cachedResponse = await this.httpCache.match(url, request);
+		if (cachedResponse) {
+			return await handleResponse(
+				url,
+				meta,
+				scriptType,
+				request.destination,
+				request.mode,
+				cachedResponse,
+				this.cookieStore,
+				client,
+				this.client,
+				this,
+				request.referrer
+			);
+		}
+
+		let response: BareResponseFetch;
+		let buf: ArrayBuffer | null = null;
+		let deduped = false;
+
+		if (ev.method === "GET" || ev.method === "HEAD") {
+			const override = await ev.response;
+			if (override) {
+				// A request listener provided a response override; bypass
+				// dedup and use it directly (existing behavior).
+				response = override;
+				response.finalURL = ev.url.href;
+			} else {
+				// Single-flight deduplication: concurrent safe requests for the same
+				// URL share one upstream fetch and one buffered body.
+				const key = dedupKey(url, ev.method);
+				const result = await singleFlightFetch(this, key, () =>
+					(this.client.fetch(ev.url, {
+						method: ev.method,
+						body: ev.body,
+						headers: ev.requestHeaders,
+						credentials: "omit",
+						mode: request.mode === "cors" ? request.mode : "same-origin",
+						cache: request.cache,
+						redirect: "manual",
+						// @ts-ignore why the fuck is this not typed microsoft
+						duplex: "half",
+					}) as Promise<BareResponseFetch>)
+				);
+				response = result.raw;
+				buf = result.buf;
+				deduped = true;
+				response.finalURL = ev.url.href;
+			}
+		} else {
+			response = (await this.client.fetch(ev.url, {
 				method: ev.method,
 				body: ev.body,
 				headers: ev.requestHeaders,
@@ -331,8 +464,27 @@ export async function handleFetch(
 				redirect: "manual",
 				// @ts-ignore why the fuck is this not typed microsoft
 				duplex: "half",
-			})) as BareResponseFetch);
-		response.finalURL = ev.url.href;
+			})) as BareResponseFetch;
+			response.finalURL = ev.url.href;
+		}
+
+		// Buffer the response body once so every consumer can independently
+		// read it without re-fetching. Deduped GET/HEAD responses already have
+		// their body buffered by singleFlightFetch; non-cacheable direct
+		// fetches keep the live stream. Rebuild around the buffered bytes so
+		// the rest of the pipeline (rewriteHeaders / rewriteBody) can still
+		// read the body after `arrayBuffer()` consumed the original stream.
+		if (this.httpCache.isCacheable(response, ev.method)) {
+			buf = buf ?? (response.body ? await response.arrayBuffer() : null);
+			await this.httpCache.put(url, response, buf);
+			response = rebuildBareResponse(response, buf, url);
+		} else if (deduped) {
+			// Non-cacheable deduped response: the upstream body stream was
+			// consumed during dedup buffering, so rebuild around the buffered
+			// bytes so downstream can still read them. Direct fetches are left
+			// untouched so they keep the live stream.
+			response = rebuildBareResponse(response, buf, url);
+		}
 
 		return await handleResponse(
 			url,
@@ -583,6 +735,12 @@ async function handleResponse(
 	if (!isRedirect(response)) {
 		await cleanTracker(url.toString());
 	}
+
+	// Streamed or rewritten bodies can change byte count and are already
+	// decoded by the transport, so the origin's content-length and
+	// content-encoding must not be forwarded to the client.
+	delete responseHeaders["content-length"];
+	delete responseHeaders["content-encoding"];
 
 	return new Response(ev.responseBody, {
 		headers: ev.responseHeaders as HeadersInit,
