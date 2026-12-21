@@ -534,7 +534,7 @@ self.addEventListener("message", async (event) => {
   if (type === "SKIP_WAITING") { self.skipWaiting(); return; }
   if (type === "ADBLOCK") { adblockEnabled = !!data?.enabled; if (!data?.enabled) adblockByHost.clear(); }
   if (type === "GET_ADBLOCK_COUNT" && event.ports?.[0]) {
-    event.ports[0].postMessage({ count: adblockByHost });
+    event.ports[0].postMessage({ count: Object.fromEntries(adblockByHost) });
   }
   if (type === "RESET_ADBLOCK_COUNT") { adblockByHost.clear(); }
   if (type === "CODEC" && data?.type && self.__uv$setCodec) {

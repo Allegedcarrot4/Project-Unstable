@@ -381,7 +381,7 @@ self.addEventListener('message', (ev) => {
     scramjetReferrerPolicy = ev.data.data.policy;
   }
   if (ev.data?.type === 'GET_ADBLOCK_COUNT' && ev.ports?.[0]) {
-    ev.ports[0].postMessage({ count: adblockByHost });
+    ev.ports[0].postMessage({ count: Object.fromEntries(adblockByHost) });
   }
   if (ev.data?.type === 'RESET_ADBLOCK_COUNT') adblockByHost.clear();
 });
