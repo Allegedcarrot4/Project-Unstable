@@ -6179,14 +6179,21 @@ function BrowserApp({
     async function poll() {
       try {
         const regs = await navigator.serviceWorker.getRegistrations();
-        const counts: Record<string, number> = {};
+        const merged: Record<string, number> = {};
+        let remaining = 0;
         for (const reg of regs) {
           if (reg.active) {
+            remaining++;
             const channel = new MessageChannel();
             channel.port1.onmessage = (e) => {
-              if (!cancelled && typeof e.data?.count === "object" && e.data.count !== null) {
-                setAdblockByHost(e.data.count as Record<string, number>);
+              if (cancelled) return;
+              const data = e.data?.count;
+              if (data && typeof data === "object") {
+                for (const [k, v] of Object.entries(data as Record<string, number>)) {
+                  merged[k] = (merged[k] || 0) + v;
+                }
               }
+              if (--remaining === 0) setAdblockByHost(merged);
             };
             reg.active.postMessage({ type: "GET_ADBLOCK_COUNT" }, [channel.port2]);
           }
