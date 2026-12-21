@@ -9,7 +9,7 @@ const COOKIE_CHANNEL = "__unstable_cookie_sync";
 // Single long-lived BroadcastChannel — no per-response construction/teardown cost
 const cookieBC = new BroadcastChannel(COOKIE_CHANNEL);
 let adblockEnabled = true;
-let adblockCount = 0;
+const adblockByHost = new Map();
 
 // ─── Browser identity ────────────────────────────────────────────────────────
 // The proxy must look like the browser that is actually running it. Hardcoding
@@ -470,7 +470,7 @@ async function handleRequest(event) {
 
   // Adblock: block known ad/tracker requests
   if (adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes("/cdn-cgi/"))) {
-    adblockCount++;
+    try { const h = new URL(reqUrl).hostname; adblockByHost.set(h, (adblockByHost.get(h) || 0) + 1); } catch {}
     return new Response(null, { status: 204 });
   }
 
@@ -532,11 +532,11 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", async (event) => {
   const { type, data } = event.data || {};
   if (type === "SKIP_WAITING") { self.skipWaiting(); return; }
-  if (type === "ADBLOCK") { adblockEnabled = !!data?.enabled; if (!data?.enabled) adblockCount = 0; }
+  if (type === "ADBLOCK") { adblockEnabled = !!data?.enabled; if (!data?.enabled) adblockByHost.clear(); }
   if (type === "GET_ADBLOCK_COUNT" && event.ports?.[0]) {
-    event.ports[0].postMessage({ count: adblockCount });
+    event.ports[0].postMessage({ count: adblockByHost });
   }
-  if (type === "RESET_ADBLOCK_COUNT") { adblockCount = 0; }
+  if (type === "RESET_ADBLOCK_COUNT") { adblockByHost.clear(); }
   if (type === "CODEC" && data?.type && self.__uv$setCodec) {
     self.__uv$setCodec(data.type);
     // Re-register the UV config functions

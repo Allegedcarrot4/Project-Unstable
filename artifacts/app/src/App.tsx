@@ -5257,7 +5257,7 @@ function BrowserApp({
   // Pending AI/Chat/Profile navigation waiting on sign-in; shown in a dialog.
   const [authPrompt, setAuthPrompt] = useState<{ url: string; tabId: string; feature: string } | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
-  const [adblockCount, setAdblockCount] = useState(0);
+  const [adblockByHost, setAdblockByHost] = useState<Record<string, number>>({});
   // ─── Alt+K Command Palette ─────────────────────────────────────────────────
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [commandPaletteQuery, setCommandPaletteQuery] = useState("");
@@ -5504,6 +5504,19 @@ function BrowserApp({
 
   const activeTab = tabs.find(t => t.id === activeTabId) ?? tabs[0];
   const isNewtab = !activeTab?.url;
+
+  // Hostname of the current tab (for per-site adblock count badge).
+  // Decodes proxy URLs so the key matches what the service worker recorded.
+  const currentHost = useMemo(() => {
+    try {
+      const url = activeTab?.currentUrl || activeTab?.url || "";
+      if (!url || url.startsWith("unstable://")) return "";
+      const decoded = decodeProxyUrl(url);
+      return new URL(decoded).hostname.replace(/^www\./, "").toLowerCase();
+    } catch { return ""; }
+  }, [activeTab?.currentUrl, activeTab?.url]);
+
+  const currentSiteBlocked = adblockByHost[currentHost] || 0;
 
   // Loading progress bar state
   const loadProgress = useMotionValue(0);
@@ -6161,16 +6174,19 @@ function BrowserApp({
 
   // Poll adblock count from service worker
   useEffect(() => {
-    if (!settings.adblockEnabled) { setAdblockCount(0); return; }
+    if (!settings.adblockEnabled) { setAdblockByHost({}); return; }
     let cancelled = false;
     async function poll() {
       try {
         const regs = await navigator.serviceWorker.getRegistrations();
+        const counts: Record<string, number> = {};
         for (const reg of regs) {
           if (reg.active) {
             const channel = new MessageChannel();
             channel.port1.onmessage = (e) => {
-              if (!cancelled && typeof e.data?.count === "number") setAdblockCount(e.data.count);
+              if (!cancelled && typeof e.data?.count === "object" && e.data.count !== null) {
+                setAdblockByHost(e.data.count as Record<string, number>);
+              }
             };
             reg.active.postMessage({ type: "GET_ADBLOCK_COUNT" }, [channel.port2]);
           }
@@ -7155,10 +7171,10 @@ function BrowserApp({
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleBack} disabled={!canBack} style={canBack ? btn : btnOff} {...hov(canBack)} data-tooltip="Back" aria-label="Back"><ArrowLeft size={16} /></motion.button>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleForward} disabled={!canForward} style={canForward ? btn : btnOff} {...hov(canForward)} data-tooltip="Forward" aria-label="Forward"><ArrowRight size={16} /></motion.button>
             <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={handleReload} style={btn} {...hov(true)} data-tooltip="Reload" aria-label="Reload"><RotateCw size={16} /></motion.button>
-            {settings.adblockEnabled && adblockCount > 0 && (
+            {settings.adblockEnabled && currentSiteBlocked > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "0.15rem", padding: "0 0.2rem", color: "rgba(255,255,255,0.3)", fontSize: "0.55rem", flexShrink: 0 }}>
                 <Shield size={10} />
-                <span style={{ fontVariantNumeric: "tabular-nums" }}>{adblockCount}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums" }}>{currentSiteBlocked}</span>
               </div>
             )}
             <div style={{ width: 1, height: 16, background: "#1e1e1e", margin: "0 0.15rem", flexShrink: 0 }} />
@@ -7220,10 +7236,10 @@ function BrowserApp({
               </AnimatePresence>
             </div>
             <div style={{ width: 1, height: 16, background: "#1e1e1e", margin: "0 0.15rem", flexShrink: 0 }} />
-            {settings.adblockEnabled && adblockCount > 0 && (
+            {settings.adblockEnabled && currentSiteBlocked > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "0.15rem", padding: "0 0.2rem", color: "rgba(255,255,255,0.3)", fontSize: "0.55rem", flexShrink: 0 }}>
                 <Shield size={10} />
-                <span style={{ fontVariantNumeric: "tabular-nums" }}>{adblockCount}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums" }}>{currentSiteBlocked}</span>
               </div>
             )}
             <div ref={toolMenuRef} style={{ position: "relative" }}>

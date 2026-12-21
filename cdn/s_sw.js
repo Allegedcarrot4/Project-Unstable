@@ -4,6 +4,7 @@ const { ScramjetServiceWorker } = $scramjetLoadWorker();
 let sw = null;
 let configPromise = null;
 let adblockEnabled = true;
+const adblockByHost = new Map();
 
 importScripts('blocklist-rules.js');
 
@@ -201,7 +202,11 @@ function injectFingerprint(response) {
 // Allow the main page to force this SW to activate immediately
 self.addEventListener('message', (ev) => {
   if (ev.data?.type === 'SKIP_WAITING') self.skipWaiting();
-  if (ev.data?.type === 'ADBLOCK') adblockEnabled = !!ev.data?.data?.enabled;
+  if (ev.data?.type === 'ADBLOCK') { adblockEnabled = !!ev.data?.data?.enabled; if (!ev.data?.data?.enabled) adblockByHost.clear(); }
+  if (ev.data?.type === 'GET_ADBLOCK_COUNT' && ev.ports?.[0]) {
+    ev.ports[0].postMessage({ count: adblockByHost });
+  }
+  if (ev.data?.type === 'RESET_ADBLOCK_COUNT') adblockByHost.clear();
 });
 
 // Defer SW initialization until activate
@@ -222,6 +227,7 @@ self.addEventListener('fetch', (ev) => {
 
       // Adblock check
       if (adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes('/cdn-cgi/'))) {
+        try { const h = new URL(reqUrl).hostname; adblockByHost.set(h, (adblockByHost.get(h) || 0) + 1); } catch {}
         return new Response(null, { status: 204 });
       }
 
