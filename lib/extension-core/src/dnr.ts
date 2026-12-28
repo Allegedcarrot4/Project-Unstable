@@ -344,6 +344,110 @@ export interface DnrCompileResult {
   stats: DnrRuleStats;
 }
 
+function emptyStats(): DnrRuleStats {
+  return {
+    total: 0,
+    compiled: 0,
+    skipped: 0,
+    skippedByAction: {},
+    skippedByCondition: {},
+  };
+}
+
+function recordSkip(stats: DnrRuleStats, result: RuleCompileResult): void {
+  stats.skipped++;
+  const reason = result.skipReason ?? { kind: "condition", detail: "unknown" };
+  if (reason.kind === "action") {
+    stats.skippedByAction[reason.detail] = (stats.skippedByAction[reason.detail] ?? 0) + 1;
+  } else {
+    stats.skippedByCondition[reason.detail] = (stats.skippedByCondition[reason.detail] ?? 0) + 1;
+  }
+}
+
+/** Build the indexable rule set consumed by the service-worker matcher. */
+export function buildCompiledRuleSet(rules: CompiledDnrRule[], stats: DnrRuleStats): CompiledRuleSet | undefined {
+  if (rules.length === 0) return undefined;
+  const hostIndex: Record<string, number[]> = Object.create(null) as Record<string, number[]>;
+  const initiatorIndex: Record<string, number[]> = Object.create(null) as Record<string, number[]>;
+  const generic: number[] = [];
+  const addIndex = (index: Record<string, number[]>, host: string, idx: number) => {
+    const key = host.toLowerCase();
+    let list = index[key];
+    if (!list) {
+      list = [];
+      index[key] = list;
+    }
+    list.push(idx);
+  };
+  rules.forEach((rule, idx) => {
+    if (rule.h) {
+      addIndex(hostIndex, rule.h, idx);
+    } else if (rule.d && rule.d.length > 0) {
+      for (const domain of rule.d) addIndex(hostIndex, domain, idx);
+    } else if (rule.i && rule.i.length > 0) {
+      for (const domain of rule.i) addIndex(initiatorIndex, domain, idx);
+    } else {
+      generic.push(idx);
+    }
+  });
+  return { v: 1, rules, hostIndex, initiatorIndex, generic, stats };
+}
+
+/**
+ * Compile an in-memory list of Chrome DNR rule objects (for example
+ * `chrome.declarativeNetRequest.updateDynamicRules`). Uses the same rule
+ * compiler and caps as packaged rulesets.
+ */
+export function compileDnrRuleList(rawRules: unknown[]): DnrCompileResult {
+  const stats = emptyStats();
+  const rules: CompiledDnrRule[] = [];
+  let regexRules = 0;
+  let timedOut = false;
+  for (const rawRule of rawRules) {
+    if (rules.length >= MAX_DNR_RULES_PER_EXTENSION) {
+      timedOut = true;
+      break;
+    }
+    stats.total++;
+    const result = compileRule(rawRule);
+    if (!result.rule) {
+      recordSkip(stats, result);
+      continue;
+    }
+    if (result.isRegexFilter) {
+      if (regexRules >= MAX_DNR_REGEX_RULES) {
+        stats.skipped++;
+        stats.skippedByCondition.too_many_regex = (stats.skippedByCondition.too_many_regex ?? 0) + 1;
+        continue;
+      }
+      regexRules++;
+    }
+    rules.push(result.rule);
+    stats.compiled++;
+  }
+  const warnings: string[] = [];
+  if (timedOut) {
+    warnings.push(`DNR rule cap reached (${MAX_DNR_RULES_PER_EXTENSION} rules); remaining rules were ignored.`);
+  }
+  const skippedActions = Object.entries(stats.skippedByAction)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1]);
+  if (skippedActions.length > 0) {
+    warnings.push(
+      `Unsupported DNR actions skipped: ${skippedActions.map(([type, count]) => `${type} (${count})`).join(", ")}.`,
+    );
+  }
+  const skippedConditions = Object.entries(stats.skippedByCondition)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1]);
+  if (skippedConditions.length > 0) {
+    warnings.push(
+      `Unsupported DNR conditions skipped: ${skippedConditions.map(([type, count]) => `${type} (${count})`).join(", ")}.`,
+    );
+  }
+  return { ruleSet: buildCompiledRuleSet(rules, stats), warnings, stats };
+}
+
 export function compileDnrRules(
   resources: NormalizedDnrResource[],
   files: Record<string, BundleFile>,
@@ -459,11 +563,8 @@ export function compileDnrRules(
       `Unsupported DNR conditions skipped: ${skippedConditions.map(([type, count]) => `${type} (${count})`).join(", ")}.`,
     );
   }
-  if (rules.length === 0) {
-    return { ruleSet: undefined, warnings, stats };
-  }
   return {
-    ruleSet: { v: 1, rules, hostIndex, initiatorIndex, generic, stats },
+    ruleSet: buildCompiledRuleSet(rules, stats),
     warnings,
     stats,
   };

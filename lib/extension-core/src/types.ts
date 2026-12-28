@@ -210,6 +210,9 @@ export interface ExtensionMeta {
   hasBackground: boolean;
   hasPopup: boolean;
   contentScriptCount: number;
+  /** Normalized content-script declarations, used by the service worker for
+   *  document injection without loading the full bundle file map. */
+  contentScripts?: NormalizedContentScript[];
   dnrRuleCount: number;
   sourceFile?: string;
   sourceUrl?: string;
@@ -233,6 +236,7 @@ export function metaFromBundle(bundle: ExtensionBundle): ExtensionMeta {
     hasBackground: Boolean(bundle.manifest.background),
     hasPopup: Boolean(bundle.manifest.popup),
     contentScriptCount: bundle.manifest.contentScripts.length,
+    contentScripts: bundle.manifest.contentScripts,
     dnrRuleCount: bundle.rules?.stats.compiled ?? 0,
     sourceFile: bundle.sourceFile,
     sourceUrl: bundle.sourceUrl,
