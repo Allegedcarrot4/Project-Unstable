@@ -154,6 +154,81 @@ export default function StorePage({
 
   const isInstalled = (id: string) => installedIds.has(id);
 
+  /** Installed extensions rendered as rows when the search box is empty. */
+  const installedExtensions = useMemo(
+    () => extensions.slice().sort((a, b) => (b.installedAt ?? 0) - (a.installedAt ?? 0)),
+    [extensions],
+  );
+
+  /** Renders a single extension row. `kind` is "installed" or "store". */
+  function renderRow(item: ExtensionMeta | CwsSearchResult, kind: "installed" | "store") {
+    const isStore = kind === "store";
+    const rowId = isStore ? (item as CwsSearchResult).storeId : (item as ExtensionMeta).id;
+    const installed = isStore ? isInstalled(rowId) : true;
+    return (
+      <div
+        key={isStore ? (item as CwsSearchResult).storeId : (item as ExtensionMeta).id}
+        style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.55rem 0.7rem", borderRadius: "6px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)", cursor: "default" }}
+      >
+        <div style={{ width: 30, height: 30, borderRadius: 5, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
+          {(isStore ? (item as CwsSearchResult).icon : (item as ExtensionMeta).iconDataUrl) ? (
+            <img
+              src={(isStore ? (item as CwsSearchResult).icon : (item as ExtensionMeta).iconDataUrl)!}
+              alt=""
+              style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+            />
+          ) : (
+            <BlocksIcon size={13} style={{ color: "var(--t-text-muted)" }} />
+          )}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.72rem", fontWeight: 500, color: "var(--t-text)" }}>{item.name}</div>
+          {isStore && (item as CwsSearchResult).description && (
+            <p style={{ margin: "1px 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{(item as CwsSearchResult).description}</p>
+          )}
+          {!isStore && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", fontSize: "0.6rem", color: "var(--t-text-muted)", marginTop: 2 }}>
+              <span>{(item as ExtensionMeta).version}</span>
+              <span style={{ color: compatColor((item as ExtensionMeta).compat.level) }}>{compatLabel((item as ExtensionMeta).compat.level)}</span>
+            </div>
+          )}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
+          {installed ? (
+            <>
+              <span style={{ fontSize: "0.58rem", color: "#4ade80", fontWeight: 600 }}>Installed</span>
+              <button
+                onClick={(e) => { e.stopPropagation(); void uninstallById(rowId); }}
+                disabled={uninstalling[rowId]}
+                style={{ background: "transparent", border: "1px solid rgba(248,113,113,0.35)", color: "#f87171", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: uninstalling[rowId] ? "default" : "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+              >
+                {uninstalling[rowId] ? "Removing…" : "Uninstall"}
+              </button>
+            </>
+          ) : isStore && installing[rowId] ? (
+            <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
+          ) : isStore ? (
+            <>
+              <button
+                onClick={(e) => { e.stopPropagation(); void installByStoreId(rowId); }}
+                style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+              >
+                Install
+              </button>
+              <button
+                onClick={(e) => { e.stopPropagation(); void downloadCrx(rowId); }}
+                style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+              >
+                CRX
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif" }}>
       <div style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--t-border-light)", display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
@@ -220,80 +295,36 @@ export default function StorePage({
 
         {/* Results */}
         <section>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginBottom: "0.5rem" }}>
-            <span style={{ fontSize: "0.65rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>
-              {searchResults.length} result{searchResults.length !== 1 ? "s" : ""}
-            </span>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-            {searchResults.length === 0 && !searchLoading && searchQuery.trim() ? (
-              <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No extensions found.</p>
-            ) : (
-              searchResults.map((r) => {
-                const installed = isInstalled(r.storeId);
-                return (
-                  <div
-                    key={r.storeId}
-                    style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.55rem 0.7rem", borderRadius: "6px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)", cursor: "default" }}
-                  >
-                    <div style={{ width: 30, height: 30, borderRadius: 5, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
-                      {r.icon ? (
-                        <img
-                          src={r.icon}
-                          alt=""
-                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                          onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
-                        />
-                      ) : (
-                        <BlocksIcon size={13} style={{ color: "var(--t-text-muted)" }} />
-                      )}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.72rem", fontWeight: 500, color: "var(--t-text)" }}>{r.name}</div>
-                      {r.description && (
-                        <p style={{ margin: "1px 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{r.description}</p>
-                      )}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
-                      {installed ? (
-                        <>
-                          <span style={{ fontSize: "0.58rem", color: "#4ade80", fontWeight: 600 }}>Installed</span>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); void uninstallById(r.storeId); }}
-                            disabled={uninstalling[r.storeId]}
-                            style={{ background: "transparent", border: "1px solid rgba(248,113,113,0.35)", color: "#f87171", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: uninstalling[r.storeId] ? "default" : "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                          >
-                            {uninstalling[r.storeId] ? "Removing…" : "Uninstall"}
-                          </button>
-                        </>
-                      ) : installing[r.storeId] ? (
-                        <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
-                      ) : (
-                        <>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); void installByStoreId(r.storeId); }}
-                            style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                          >
-                            Install
-                          </button>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); void downloadCrx(r.storeId); }}
-                            style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                          >
-                            CRX
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-          {searchResults.length > 0 && (
-            <p style={{ margin: "0.4rem 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)" }}>
-              Installed extensions appear in {isInstalled(searchResults[0].storeId) ? "your extensions list" : "the Extensions page"}.
-            </p>
+          {!searchQuery.trim() ? (
+            <>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                <span style={{ fontSize: "0.65rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>
+                  Installed extensions ({installedExtensions.length})
+                </span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                {installedExtensions.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No extensions installed. Search the Chrome Web Store above to install one.</p>
+                ) : (
+                  installedExtensions.map((e) => renderRow(e, "installed"))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                <span style={{ fontSize: "0.65rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>
+                  {searchResults.length} result{searchResults.length !== 1 ? "s" : ""}
+                </span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                {searchResults.length === 0 && !searchLoading ? (
+                  <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No extensions found.</p>
+                ) : (
+                  searchResults.map((r) => renderRow(r, "store"))
+                )}
+              </div>
+            </>
           )}
         </section>
       </div>
