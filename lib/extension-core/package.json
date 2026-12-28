@@ -6,6 +6,10 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "test": "tsx test/core.test.mts",
+    "typecheck": "tsc --build"
+  },
   "dependencies": {
     "fflate": "catalog:",
     "zod": "catalog:"

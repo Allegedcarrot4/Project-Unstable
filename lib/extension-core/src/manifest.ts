@@ -5,6 +5,7 @@ import type {
   MessageEntry,
   NormalizedAction,
   NormalizedBackground,
+  NormalizedCommand,
   NormalizedContentScript,
   NormalizedDnrResource,
   NormalizedManifest,
@@ -423,6 +424,26 @@ export function normalizeManifest(
     }
   }
 
+  // ─── Keyboard commands ────────────────────────────────────────────────────
+  const commands: NormalizedCommand[] = [];
+  const commandsRaw = rawManifest.commands;
+  if (commandsRaw && typeof commandsRaw === "object" && !Array.isArray(commandsRaw)) {
+    for (const [cmdName, cmdValue] of Object.entries(commandsRaw as Record<string, unknown>)) {
+      if (!cmdName.trim() || commands.length >= 64) continue;
+      const cmd: NormalizedCommand = { name: cmdName };
+      if (cmdValue && typeof cmdValue === "object") {
+        const c = cmdValue as { description?: unknown; suggested_key?: unknown };
+        if (typeof c.description === "string") cmd.description = resolveMessageText(c.description, messages);
+        if (c.suggested_key && typeof c.suggested_key === "object") {
+          const sk = c.suggested_key as Record<string, unknown>;
+          const shortcut = asString(sk.default) ?? asString(sk.mac) ?? asString(sk.linux) ?? asString(sk.chromeos);
+          if (shortcut && shortcut.toLowerCase() !== "mediaplaypause") cmd.shortcut = shortcut;
+        }
+      }
+      commands.push(cmd);
+    }
+  }
+
   const manifest: NormalizedManifest = {
     manifestVersion: manifestVersion ?? 3,
     name: resolvedName || "Unnamed extension",
@@ -442,6 +463,7 @@ export function normalizeManifest(
     action,
     webAccessibleResources,
     declarativeNetRequest: { ruleResources: dnrResources },
+    commands,
     messages,
     minimumChromeVersion: asString(rawManifest.minimum_chrome_version),
     homepageUrl: asString(rawManifest.homepage_url),

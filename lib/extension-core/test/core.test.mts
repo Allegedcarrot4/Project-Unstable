@@ -465,6 +465,10 @@ async function main() {
       ],
       web_accessible_resources: ["icon16.png"],
       declarative_net_request: { rule_resources: [{ id: "x", enabled: true, path: "missing.json" }] },
+      commands: {
+        "toggle-thing": { suggested_key: { default: "Ctrl+Shift+Y" }, description: "__MSG_extDesc__" },
+        _execute_action: { suggested_key: { default: "Alt+Shift+X" } },
+      },
     };
     const { manifest, warnings, errors } = normalizeManifest(raw, files);
     assert.deepEqual(errors, []);
@@ -488,6 +492,10 @@ async function main() {
     assert.ok(warnings.some((w) => w.includes("missing.js")));
     assert.ok(warnings.some((w) => w.includes("missing.json")));
     assert.equal(manifest.webAccessibleResources[0].matches[0], "<all_urls>");
+    assert.deepEqual(manifest.commands, [
+      { name: "toggle-thing", description: "Does things", shortcut: "Ctrl+Shift+Y" },
+      { name: "_execute_action", shortcut: "Alt+Shift+X" },
+    ]);
     const bad = normalizeManifest({ manifest_version: 4, name: "", version: "" }, files);
     assert.ok(bad.errors.length >= 3);
   });
@@ -587,6 +595,8 @@ async function main() {
       ["remote import", { ...good, "background.js": 'importScripts("https://cdn.evil/x.js");' }, /Remote importScripts/],
       ["remote esm", { ...good, "background.js": 'import x from "https://cdn.evil/x.js";' }, /Remote ES module imports/],
       ["unsupported API", { ...good, "content.js": "chrome.cookies.getAll({}, () => {});" }, /unsupported API chrome\.cookies/],
+      ["unsupported method", { ...good, "background.js": "chrome.runtime.sendNativeMessage('host', {}, () => {});" }, /unsupported API chrome\.runtime\.sendNativeMessage/],
+      ["unsupported action method", { ...good, "background.js": "chrome.action.openPopup();" }, /unsupported API chrome\.action\.openPopup/],
       ["unsafe path", { ...good, "../evil.js": "x" }, /Unsafe or invalid file path/],
       ["bad match", { ...good, "manifest.json": JSON.stringify({ ...JSON.parse(good["manifest.json"]), content_scripts: [{ matches: ["not-a-pattern"], js: ["content.js"] }] }) }, /invalid match pattern/],
       ["bad version", { ...good, "manifest.json": JSON.stringify({ ...JSON.parse(good["manifest.json"]), version: "1.a" }) }, /dot-separated integers/],

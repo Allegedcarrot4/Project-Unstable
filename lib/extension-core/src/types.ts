@@ -72,6 +72,12 @@ export interface NormalizedAction {
   defaultPopup?: string;
 }
 
+export interface NormalizedCommand {
+  name: string;
+  description?: string;
+  shortcut?: string;
+}
+
 export interface NormalizedManifest {
   manifestVersion: 2 | 3;
   name: string;
@@ -92,6 +98,8 @@ export interface NormalizedManifest {
   action?: NormalizedAction;
   webAccessibleResources: Array<{ resources: string[]; matches: string[] }>;
   declarativeNetRequest: { ruleResources: NormalizedDnrResource[] };
+  /** Manifest keyboard commands (listed by chrome.commands.getAll; no shortcuts are bound). */
+  commands: NormalizedCommand[];
   messages: Record<string, MessageEntry>;
   minimumChromeVersion?: string;
   homepageUrl?: string;

@@ -4,6 +4,8 @@
 
 import { analyzeExtension } from "./analyze";
 import {
+  FATAL_NAMESPACES,
+  getApiCapability,
   getPermissionCapability,
   isFatalPermission,
   isKnownNamespace,
@@ -274,7 +276,7 @@ export function validateForgeFiles(
         const ns = m[2];
         const method = m[3];
         if (!isKnownNamespace(ns)) {
-          if (isFatalNamespaceName(ns)) {
+          if (FATAL_NAMESPACES.has(ns)) {
             error(`Uses unsupported API chrome.${ns}.`, path);
           } else if (method) {
             warn(`Uses unrecognized API chrome.${ns}${method ? "." + method : ""}.`, path);
@@ -283,6 +285,13 @@ export function validateForgeFiles(
         }
         if (!isForgeAllowedNamespace(ns)) {
           error(`Uses unsupported API chrome.${ns}${method ? "." + method : ""}.`, path);
+          continue;
+        }
+        if (method) {
+          const cap = getApiCapability(ns, method);
+          if (cap.level === "unsupported") {
+            error(`Uses unsupported API chrome.${ns}.${method}.`, path);
+          }
         }
       }
     }
@@ -337,26 +346,4 @@ export function validateForgeFiles(
       dnrRulesSkipped: dnr.stats.skipped,
     },
   };
-}
-
-function isFatalNamespaceName(ns: string): boolean {
-  return (
-    ns === "proxy" ||
-    ns === "debugger" ||
-    ns === "tabCapture" ||
-    ns === "desktopCapture" ||
-    ns === "pageCapture" ||
-    ns === "nativeMessaging" ||
-    ns === "platformKeys" ||
-    ns === "certificateProvider" ||
-    ns === "printerProvider" ||
-    ns === "documentScan" ||
-    ns === "loginState" ||
-    ns === "wallpaper" ||
-    ns === "enterprise" ||
-    ns === "system" ||
-    ns === "instanceID" ||
-    ns === "gcm" ||
-    ns === "webAuthenticationProxy"
-  );
 }
