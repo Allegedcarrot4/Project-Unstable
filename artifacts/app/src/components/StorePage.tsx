@@ -1,16 +1,16 @@
 // ─── StorePage.tsx ──────────────────────────────────────────────────────────
-// Unstable Extensions Store: browse the curated Top 10 catalog and search the
-// Chrome Web Store, then install extensions by converting CRXs locally.
-//
-// Installation is client-side: the store downloads the CRX from the API proxy,
-// converts it with buildExtensionBundle, and saves it to IndexedDB. Nothing is
+// Unstable Extensions Store: search the Chrome Web Store and install extensions
+// by converting CRXs locally. Installation is client-side — nothing is
 // republished.
+//
+// Styled to match the Alt+K command palette (cmdk): dark popover background,
+// compact rows, accent selection, border-b search input.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { buildExtensionBundle } from "@workspace/extension-core";
 import {
   getExtensionMetas,
-  metaFromBundle,
+  removeExtension,
   saveExtension,
   type ExtensionMeta,
 } from "../lib/extensions";
@@ -22,19 +22,6 @@ interface CwsSearchResult {
   name: string;
   description?: string;
   icon?: string;
-}
-
-interface CwsDetail {
-  storeId: string;
-  name: string;
-  description?: string;
-  icon?: string;
-}
-
-interface CatalogExtension {
-  storeId: string;
-  name: string;
-  description: string;
 }
 
 function isStoreId(value: string): boolean {
@@ -66,33 +53,14 @@ export default function StorePage({
   onExtensionsChanged?: () => void;
   extensions: ExtensionMeta[];
 }) {
-  const [catalog, setCatalog] = useState<CatalogExtension[]>([]);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<CwsSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<Record<string, boolean>>({});
-  const [detailCache, setDetailCache] = useState<Record<string, CwsDetail>>({});
+  const [uninstalling, setUninstalling] = useState<Record<string, boolean>>({});
   const [downloadError, setDownloadError] = useState<{ storeId: string; message: string } | null>(null);
-  const [compatOpen, setCompatOpen] = useState<{ meta: ExtensionMeta } | null>(null);
   const installedIds = useMemo(() => new Set(extensions.map((e) => e.id)), [extensions]);
-  // Icon URLs that failed to load; falls back to the placeholder icon.
-  const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
-
-  const fetchDetail = useCallback(async (storeId: string): Promise<CwsDetail | null> => {
-    if (detailCache[storeId]) return detailCache[storeId];
-    try {
-      const res = await fetch(`${API_BASE}/extensions/detail/${encodeURIComponent(storeId)}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      setDetailCache((prev) => ({ ...prev, [storeId]: data }));
-      return data;
-    } catch { return null; }
-  }, []);
-
 
   const refreshExtensions = useCallback(async () => {
     try {
@@ -102,33 +70,9 @@ export default function StorePage({
     } catch { return extensions; }
   }, [extensions, onExtensionsChanged]);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/extensions/catalog`, { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          setCatalog(Array.isArray(data.catalog) ? data.catalog : []);
-        }
-      } catch { /* catalog optional */ }
-      finally { setCatalogLoaded(true); }
-    })();
-  }, []);
-
-  // Pre-fetch CWS detail for every catalog item so their icons + descriptions
-  // are available immediately in the store listing.
-  useEffect(() => {
-    if (!catalogLoaded || catalog.length === 0) return;
-    (async () => {
-      for (const c of catalog) {
-        await fetchDetail(c.storeId);
-      }
-    })();
-  }, [catalogLoaded, catalog, fetchDetail]);
-
   const handleSearch = useCallback(async (q: string) => {
     const trimmed = q.trim();
-    if (!trimmed || !trimmed.includes(".") && trimmed.length < 2) {
+    if (!trimmed) {
       setSearchResults([]);
       setSearchError(null);
       return;
@@ -154,13 +98,11 @@ export default function StorePage({
     }
   }, []);
 
-
   const installByStoreId = useCallback(async (storeId: string) => {
     if (!isStoreId(storeId)) return;
     setInstalling((prev) => ({ ...prev, [storeId]: true }));
     setDownloadError(null);
     try {
-      // 1. Download the CRX from the API proxy.
       const res = await fetch(`${API_BASE}/extensions/download/${encodeURIComponent(storeId)}`, {
         cache: "no-store",
       });
@@ -177,14 +119,12 @@ export default function StorePage({
         throw new Error("Chrome Web Store did not return a CRX archive.");
       }
 
-      // 2. Convert locally to an Unstable bundle (never republish).
       const { bundle } = await buildExtensionBundle(bytes, {
         storeId,
         source: "store",
         sourceUrl: `https://chromewebstore.google.com/detail/${storeId}`,
       });
 
-      // 3. Save to IndexedDB and refresh.
       await saveExtension(bundle);
       setInstalling((prev) => { const next = { ...prev }; delete next[storeId]; return next; });
       await refreshExtensions();
@@ -197,7 +137,16 @@ export default function StorePage({
     }
   }, [refreshExtensions]);
 
-  // Direct CRX download fallback (bypasses conversion, saves the .crx file).
+  const uninstallById = useCallback(async (id: string) => {
+    setUninstalling((prev) => ({ ...prev, [id]: true }));
+    try {
+      await removeExtension(id);
+      await refreshExtensions();
+    } finally {
+      setUninstalling((prev) => { const next = { ...prev }; delete next[id]; return next; });
+    }
+  }, [refreshExtensions]);
+
   const downloadCrx = useCallback((storeId: string) => {
     if (!isStoreId(storeId)) return;
     window.location.href = `${API_BASE}/extensions/download/${encodeURIComponent(storeId)}`;
@@ -205,14 +154,10 @@ export default function StorePage({
 
   const isInstalled = (id: string) => installedIds.has(id);
 
-  const catalogWithDetail = useMemo(() => {
-    return catalog.map((c) => ({ ...c, detail: detailCache[c.storeId] }));
-  }, [catalog, detailCache]);
-
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--t-bg)", fontFamily: "'Space Grotesk', sans-serif" }}>
       <div style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--t-border-light)", display: "flex", alignItems: "center", gap: "0.75rem", flexShrink: 0 }}>
-        <ExtensionsIcon size={18} style={{ opacity: 0.8 }} />
+        <Puzzle size={18} style={{ opacity: 0.8 }} />
         <h2 style={{ margin: 0, fontSize: "0.85rem", fontWeight: 600, color: "var(--t-text)", flex: 1, letterSpacing: "0.01em" }}>Extensions Store</h2>
         <button
           onClick={() => { /* handled by parent to close */ }}
@@ -234,172 +179,138 @@ export default function StorePage({
         </div>
       )}
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem", display: "flex", flexDirection: "column", gap: "1rem" }}>
-        {/* Top 10 catalog */}
+      <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem", display: "flex", flexDirection: "column", gap: "0.9rem" }}>
+        {/* Search (command-palette style) */}
         <section>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.75rem" }}>
-            <Flame size={14} style={{ opacity: 0.8 }} />
-            <span style={{ fontSize: "0.65rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>Curated Top 10</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", fontSize: "0.65rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--t-text-muted)", marginBottom: "0.5rem" }}>
+            <SearchIcon size={13} />
+            <span>Search Chrome Web Store</span>
           </div>
-          {catalogLoaded ? catalog.length === 0 ? (
-            <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>Catalog unavailable.</p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
-              {catalogWithDetail.map((c) => (
-                <div key={c.storeId} style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.6rem 0.7rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
-                  <div style={{ width: 32, height: 32, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
-                    {c.detail?.icon && !failedIcons.has(c.detail.icon) ? (
-                      <img
-                        src={c.detail.icon}
-                        alt=""
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        onError={(e) => {
-                          setFailedIcons((prev) => { const next = new Set(prev); next.add(c.detail!.icon!); return next; });
-                          (e.target as HTMLImageElement).style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />
-                    )}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}>{c.name}</div>
-                    <p style={{ margin: "2px 0 0", fontSize: "0.62rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{c.detail?.description || c.description}</p>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
-                    {isInstalled(c.storeId) ? (
-                      <span style={{ fontSize: "0.58rem", color: "#4ade80", fontWeight: 600 }}>Installed</span>
-                    ) : installing[c.storeId] ? (
-                      <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => void installByStoreId(c.storeId)}
-                          style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                        >
-                          Add to Unstable
-                        </button>
-                        <button
-                          onClick={() => void downloadCrx(c.storeId)}
-                          style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                        >
-                          CRX
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
+          <div style={{ position: "relative", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)", borderRadius: "6px", overflow: "hidden" }}>
+              <SearchIcon size={13} style={{ opacity: 0.5, marginLeft: 0.55 }} />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void handleSearch(searchQuery); }}
+                placeholder="Search extensions…"
+                style={{ flex: 1, background: "transparent", border: "none", color: "var(--t-text)", padding: "0.5rem 0.7rem", fontSize: "0.68rem", fontFamily: "'Space Grotesk', sans-serif", outline: "none" }}
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => { setSearchQuery(""); setSearchResults([]); setSearchError(null); }}
+                  style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", cursor: "pointer", padding: "0 0.5rem", fontSize: "0.6rem" }}
+                >
+                  ×
+                </button>
+              )}
             </div>
-          ) : (
-            <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>Loading catalog…</p>
-          )}
-        </section>
-
-        {/* Chrome Web Store search */}
-        <section style={{ borderTop: "1px solid var(--t-border-light)", paddingTop: "0.75rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.75rem" }}>
-            <Search size={14} style={{ opacity: 0.8 }} />
-            <span style={{ fontSize: "0.65rem", letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>Search Chrome Web Store</span>
-          </div>
-          <div style={{ display: "flex", gap: "0.4rem", marginBottom: "0.75rem" }}>
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void handleSearch(searchQuery); }}
-              placeholder="Search the Chrome Web Store (e.g. Dark Reader)"
-              style={{ flex: 1, background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)", color: "var(--t-text)", borderRadius: "6px", padding: "0.45rem 0.7rem", fontSize: "0.68rem", fontFamily: "'Space Grotesk', sans-serif" }}
-            />
-            <button
-              onClick={() => void handleSearch(searchQuery)}
-              disabled={searchLoading}
-              style={{ background: "var(--t-accent)", border: "none", color: "#0d0d0d", borderRadius: "6px", padding: "0 0.85rem", fontSize: "0.68rem", fontWeight: 600, cursor: searchLoading ? "default" : "pointer", fontFamily: "'Space Grotesk', sans-serif", opacity: searchLoading ? 0.6 : 1 }}
-            >
-              {searchLoading ? "Searching…" : "Search"}
-            </button>
+            {searchLoading && (
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", paddingLeft: 2.2, fontSize: "0.62rem", color: "var(--t-text-muted)" }}>
+                <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", border: "2px solid rgba(100,100,255,0.3)", borderTopColor: "#7c83ff" }}></span>
+                Searching…
+              </div>
+            )}
           </div>
           {searchError && (
             <p style={{ margin: 0, fontSize: "0.62rem", color: "#f87171" }}>{searchError}</p>
           )}
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+        </section>
+
+        {/* Results */}
+        <section>
+          <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginBottom: "0.5rem" }}>
+            <span style={{ fontSize: "0.65rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--t-text-muted)" }}>
+              {searchResults.length} result{searchResults.length !== 1 ? "s" : ""}
+            </span>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
             {searchResults.length === 0 && !searchLoading && searchQuery.trim() ? (
-              <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No results.</p>
+              <p style={{ margin: 0, fontSize: "0.68rem", color: "var(--t-text-muted)" }}>No extensions found.</p>
             ) : (
-              searchResults.map((r) => (
-                <div key={r.storeId} style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.6rem 0.7rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
-                  <div style={{ width: 32, height: 32, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
-                    {r.icon && !failedIcons.has(r.icon) ? (
-                      <img
-                        src={r.icon}
-                        alt=""
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                        onError={(e) => {
-                          setFailedIcons((prev) => { const next = new Set(prev); next.add(r.icon!); return next; });
-                          (e.target as HTMLImageElement).style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />
-                    )}
+              searchResults.map((r) => {
+                const installed = isInstalled(r.storeId);
+                return (
+                  <div
+                    key={r.storeId}
+                    style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.55rem 0.7rem", borderRadius: "6px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)", cursor: "default" }}
+                  >
+                    <div style={{ width: 30, height: 30, borderRadius: 5, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
+                      {r.icon ? (
+                        <img
+                          src={r.icon}
+                          alt=""
+                          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                          onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
+                        />
+                      ) : (
+                        <BlocksIcon size={13} style={{ color: "var(--t-text-muted)" }} />
+                      )}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.72rem", fontWeight: 500, color: "var(--t-text)" }}>{r.name}</div>
+                      {r.description && (
+                        <p style={{ margin: "1px 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{r.description}</p>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
+                      {installed ? (
+                        <>
+                          <span style={{ fontSize: "0.58rem", color: "#4ade80", fontWeight: 600 }}>Installed</span>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); void uninstallById(r.storeId); }}
+                            disabled={uninstalling[r.storeId]}
+                            style={{ background: "transparent", border: "1px solid rgba(248,113,113,0.35)", color: "#f87171", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: uninstalling[r.storeId] ? "default" : "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                          >
+                            {uninstalling[r.storeId] ? "Removing…" : "Uninstall"}
+                          </button>
+                        </>
+                      ) : installing[r.storeId] ? (
+                        <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
+                      ) : (
+                        <>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); void installByStoreId(r.storeId); }}
+                            style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                          >
+                            Install
+                          </button>
+                          <button
+                            onClick={(e) => { e.stopPropagation(); void downloadCrx(r.storeId); }}
+                            style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.2rem 0.5rem", fontSize: "0.58rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                          >
+                            CRX
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}>{r.name}</div>
-                    {r.description && <p style={{ margin: "2px 0 0", fontSize: "0.62rem", color: "var(--t-text-muted)", lineHeight: 1.3 }}>{r.description}</p>}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
-                    {isInstalled(r.storeId) ? (
-                      <span style={{ fontSize: "0.58rem", color: "#4ade80", fontWeight: 600 }}>Installed</span>
-                    ) : installing[r.storeId] ? (
-                      <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
-                    ) : (
-                      <>
-                        <button
-                          onClick={() => void installByStoreId(r.storeId)}
-                          style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                        >
-                          Add to Unstable
-                        </button>
-                        <button
-                          onClick={() => void downloadCrx(r.storeId)}
-                          style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                        >
-                          CRX
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
+          {searchResults.length > 0 && (
+            <p style={{ margin: "0.4rem 0 0", fontSize: "0.6rem", color: "var(--t-text-muted)" }}>
+              Installed extensions appear in {isInstalled(searchResults[0].storeId) ? "your extensions list" : "the Extensions page"}.
+            </p>
+          )}
         </section>
       </div>
     </div>
   );
 }
 
-// ─── Inline icons (lucide-equivalent, kept self-contained) ──────────────────
-
-function ExtensionsIcon({ size = 16, style }: { size?: number; style?: React.CSSProperties }) {
+function Puzzle({ size = 16, style }: { size?: number; style?: React.CSSProperties }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
-      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-      <rect x="8" y="21" width="8" height="3" rx="1" />
-      <line x1="9" y1="7" x2="9" y2="21" />
-      <line x1="15" y1="7" x2="15" y2="21" />
+      <path d="M12 2c3.39 0 6.3 2.23 7.16 5.12L21 12l-1.84 4.88c-0.86 2.89-3.77 5.12-7.16 5.12S3.39 14.23 2.5 11.34L3 12l1.84-4.88C3.39 4.23 6.3 2 12 2Z" />
+      <path d="M19 12H5M7 19l-2 2 2 2M17 5l2-2-2-2" />
     </svg>
   );
 }
 
-function Flame({ size = 14, style }: { size?: number; style?: React.CSSProperties }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
-      <path d="M13 2L5 14l3 3L5 22l9-2 9 2-2-18" />
-    </svg>
-  );
-}
-
-function Search({ size = 14, style }: { size?: number; style?: React.CSSProperties }) {
+function SearchIcon({ size = 13, style }: { size?: number; style?: React.CSSProperties }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
       <circle cx="11" cy="11" r="8" />
@@ -408,7 +319,7 @@ function Search({ size = 14, style }: { size?: number; style?: React.CSSProperti
   );
 }
 
-function Blocks({ size = 14, style }: { size?: number; style?: React.CSSProperties }) {
+function BlocksIcon({ size = 13, style }: { size?: number; style?: React.CSSProperties }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={style}>
       <rect x="3" y="3" width="7" height="7" />
