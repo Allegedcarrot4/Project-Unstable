@@ -2,11 +2,101 @@
 // installed worker re-fetches the bundle instead of reusing its HTTP cache.
 importScripts('/eggs/scramjet.all.js?v=5');
 const { ScramjetServiceWorker } = $scramjetLoadWorker();
+importScripts("/extensions-dnr-matcher.js");
 
 let sw = null;
 let configPromise = null;
 let adblockEnabled = true;
 let scramjetReferrerPolicy = "default";
+
+// ─── Extension runtime (DNR + messaging) ────────────────────────────────────
+const EXT_CTRL_CHANNEL = "__unstable_ext_ctrl";
+const extCtrlBC = new BroadcastChannel(EXT_CTRL_CHANNEL);
+const extPending = new Map();
+let extDnrRuleset = null;
+let extDnrLoaded = false;
+const dnrMatcher = self.__unstableDnr;
+
+async function loadExtDnrRuleset() {
+  if (extDnrLoaded) return extDnrRuleset;
+  extDnrLoaded = true;
+  try {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open("$unstable_extensions", 1);
+      r.onerror = () => rej(r.error);
+      r.onsuccess = () => res(r.result);
+    });
+    const all = await new Promise((res) => {
+      const tx = db.transaction("bundles", "readonly");
+      const req = tx.objectStore("bundles").getAll();
+      req.onsuccess = () => res(req.result || []);
+    });
+    const rules = [];
+    for (const stored of all) {
+      let bundle = stored;
+      if (bundle && bundle.enabled === false) continue;
+      const ruleset = bundle && bundle.rules;
+      if (ruleset && Array.isArray(ruleset.rules)) {
+        for (const r of ruleset.rules) rules.push(r);
+      }
+    }
+    rules.sort((a, b) => {
+      const pb = (b && b.p !== undefined ? b.p : 1);
+      const pa = (a && a.p !== undefined ? a.p : 1);
+      if (pb !== pa) return pb - pa;
+      return (b && b.a === 1 ? -1 : 1) - (a && a.a === 1 ? -1 : 1);
+    });
+    extDnrRuleset = dnrMatcher.buildRuleSet(rules, {
+      total: rules.length, compiled: rules.length, skipped: 0, skippedByAction: {}, skippedByCondition: {},
+    });
+  } catch (e) {
+    console.warn("[extensions-sw] DNR ruleset load failed:", e);
+    extDnrRuleset = null;
+  }
+  return extDnrRuleset;
+}
+function invalidateExtDnr() { extDnrLoaded = false; extDnrRuleset = null; }
+
+function destToResourceType(destination) {
+  const d = String(destination || "").toLowerCase();
+  const map = {
+    script: "script", images: "image", image: "image", style: "stylesheet",
+    stylesheet: "stylesheet", font: "font", fetch: "xmlhttprequest", xhr: "xmlhttprequest",
+    media: "media", object: "object", beacon: "beacon", "csp-report": "csp_report",
+    navigation: "main_frame", "navigate": "main_frame",
+  };
+  return map[d] || null;
+}
+
+async function dnrShouldBlock(request) {
+  try {
+    const ruleset = await loadExtDnrRuleset();
+    if (!ruleset) return null;
+    // Resolve the real target URL: Scramjet /ham/ URLs are encoded.
+    let effectiveUrl = request.url;
+    try {
+      if (effectiveUrl.includes("/ham/")) {
+        const encoded = effectiveUrl.slice(effectiveUrl.indexOf("/ham/") + 5);
+        const decoded = decodeURIComponent(encoded);
+        if (/^https?:\/\//i.test(decoded)) effectiveUrl = decoded;
+      }
+    } catch { /* ignore */ }
+    const u = new URL(effectiveUrl);
+    const tail = u.pathname + u.search;
+    const ctx = {
+      host: u.hostname.toLowerCase(),
+      tail,
+      protocol: u.protocol,
+      initiatorHost: null,
+      resourceType: destToResourceType(request.destination),
+      method: request.method ? request.method.toLowerCase() : null,
+      firstParty: undefined,
+    };
+    const m = dnrMatcher.matchRules(ruleset, ctx);
+    if (!m) return null;
+    return m.action === "block" ? "block" : "allow";
+  } catch { return null; }
+}
 
 // ─── Browser identity ────────────────────────────────────────────────────────
 // Scramjet forwards the FetchEvent request headers to the target. Derive the
@@ -168,6 +258,7 @@ function isAdRequest(url) {
 // (Scramjet inserts one), so a root-relative "/inject.js" resolves against the
 // real site and 404s instead of loading from the proxy origin.
 const INJECT_SRC = new URL("inject.js?v=2", self.location.href).href;
+const EXTENSIONS_SHIM_SRC = new URL("extensions-shim.js?v=1", self.location.href).href;
 
 // The Scramjet HTML rewriter keeps raw entity text (`&amp;`) in URL attributes
 // and then percent-encodes it into the proxy URL (`%26amp%3B`). Google's sign-in
@@ -225,7 +316,7 @@ function injectFingerprint(response) {
   const ct = response.headers.get("content-type") || "";
   if (!ct.includes("text/html") || !response.body) return response;
   try {
-    const INJECT = `<script src="${INJECT_SRC}"></script>`;
+    const INJECT = `<script src="${INJECT_SRC}"></script><script src="${EXTENSIONS_SHIM_SRC}"></script>`;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
@@ -274,13 +365,60 @@ function injectFingerprint(response) {
 }
 
 // Allow the main page to force this SW to activate immediately
-self.addEventListener('message', (ev) => {
+self.addEventListener('message', async (ev) => {
   if (ev.data?.type === 'SKIP_WAITING') self.skipWaiting();
   if (ev.data?.type === 'ADBLOCK') adblockEnabled = !!ev.data?.data?.enabled;
   if (ev.data?.type === 'REFERRER' && typeof ev.data?.data?.policy === 'string') {
     scramjetReferrerPolicy = ev.data.data.policy;
   }
+  // Extension runtime: content script -> background (forward to extensions-sw.js)
+  if (ev.data?.type === EXT_MSG && ev.data?.to === "background" && ev.data?.id && ev.data?.extensionId) {
+    extPending.set(ev.data.id, ev.source);
+    try { extCtrlBC.postMessage({ type: EXT_MSG, to: "background", id: ev.data.id, extensionId: ev.data.extensionId, message: ev.data.message, tabId: ev.data.tabId, frameId: ev.data.frameId, origin: ev.data.origin }); }
+    catch { extPending.delete(ev.data.id); }
+    return;
+  }
+  // Extension runtime: background -> content-script reply, relay to the origin client
+  if (ev.data?.type === EXT_MSG_REPLY && ev.data?.id) {
+    const client = extPending.get(ev.data.id);
+    extPending.delete(ev.data.id);
+    if (client) { try { client.postMessage({ type: EXT_MSG_REPLY, id: ev.data.id, message: ev.data.message }); } catch { /* client gone */ } }
+    return;
+  }
+  // Extension runtime: background -> content-script message (broadcast to clients)
+  if (ev.data?.type === EXT_MSG && ev.data?.to === "content" && ev.data?.extensionId) {
+    try {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of clients) {
+        try { client.postMessage(ev.data); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    return;
+  }
 });
+
+// Extension control channel: replies from extensions-sw.js and background-initiated
+// messages are relayed to the appropriate controlled clients.
+extCtrlBC.onmessage = (event) => {
+  const d = event.data || {};
+  if (d.type === EXT_MSG_REPLY && d.id) {
+    const client = extPending.get(d.id);
+    extPending.delete(d.id);
+    if (client) { try { client.postMessage({ type: EXT_MSG_REPLY, id: d.id, message: d.message }); } catch { /* client gone */ } }
+    return;
+  }
+  if (d.type === EXT_MSG && d.to === "content" && d.extensionId) {
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        try { client.postMessage(d); } catch { /* ignore */ }
+      }
+    });
+    return;
+  }
+  if (d.type === "reload-extensions" || d.type === "dnr-updated" || d.type === "extensions-reloaded") {
+    invalidateExtDnr();
+  }
+};
 
 // Defer SW initialization until activate
 self.addEventListener('activate', (event) => {
@@ -311,8 +449,13 @@ self.addEventListener('fetch', (ev) => {
       // reports as an opaque ERR_FAILED with no detail. Answer with a readable
       // 500 instead so a misconfigured proxy is diagnosable.
       try {
+        // Extension declarativeNetRequest rules (enforced before adblock).
+        const dnrVerdict = await dnrShouldBlock(ev.request);
+        if (dnrVerdict === "block") return new Response(null, { status: 204 });
+        const skipAdblock = dnrVerdict === "allow";
+
         // Adblock check
-        if (adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes('/cdn-cgi/'))) {
+        if (!skipAdblock && adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes('/cdn-cgi/'))) {
           return new Response(null, { status: 204 });
         }
 

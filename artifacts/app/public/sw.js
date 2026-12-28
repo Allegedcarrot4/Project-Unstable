@@ -2,6 +2,7 @@ importScripts("uv.bundle.js");
 importScripts("uv.config.js");
 importScripts(__uv$config.sw || "uv.sw.js");
 importScripts("cookie-store.js");
+importScripts("/extensions-dnr-matcher.js");
 
 const uv = new UVServiceWorker();
 const COOKIE_CHANNEL = "__unstable_cookie_sync";
@@ -9,6 +10,98 @@ const COOKIE_CHANNEL = "__unstable_cookie_sync";
 const cookieBC = new BroadcastChannel(COOKIE_CHANNEL);
 let adblockEnabled = true;
 let adblockCount = 0;
+
+// ─── Extension runtime (DNR + messaging) ────────────────────────────────────
+// This worker is the extension background's fetch enforcer: compiled DNR rules
+// from IndexedDB are applied here before adblock. Extension runtime messages
+// (content script <-> background) are relayed on __unstable_ext_ctrl to/from
+// extensions-sw.js.
+
+const EXT_CTRL_CHANNEL = "__unstable_ext_ctrl";
+const extCtrlBC = new BroadcastChannel(EXT_CTRL_CHANNEL);
+// Pending content-script -> background replies: message id -> client (ServiceWorker)
+const extPending = new Map();
+let extDnrRuleset = null;
+let extDnrLoaded = false;
+const dnrMatcher = self.__unstableDnr;
+
+async function loadExtDnrRuleset() {
+  if (extDnrLoaded) return extDnrRuleset;
+  extDnrLoaded = true;
+  try {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open("$unstable_extensions", 1);
+      r.onerror = () => rej(r.error);
+      r.onsuccess = () => res(r.result);
+    });
+    const all = await new Promise((res) => {
+      const tx = db.transaction("bundles", "readonly");
+      const req = tx.objectStore("bundles").getAll();
+      req.onsuccess = () => res(req.result || []);
+    });
+    const rules = [];
+    for (const stored of all) {
+      let bundle = stored;
+      if (bundle && bundle.enabled === false) continue;
+      const ruleset = bundle && bundle.rules;
+      if (ruleset && Array.isArray(ruleset.rules)) {
+        for (const r of ruleset.rules) rules.push(r);
+      }
+    }
+    rules.sort((a, b) => {
+      const pb = (b && b.p !== undefined ? b.p : 1);
+      const pa = (a && a.p !== undefined ? a.p : 1);
+      if (pb !== pa) return pb - pa;
+      return (b && b.a === 1 ? -1 : 1) - (a && a.a === 1 ? -1 : 1);
+    });
+    extDnrRuleset = dnrMatcher.buildRuleSet(rules, {
+      total: rules.length, compiled: rules.length, skipped: 0, skippedByAction: {}, skippedByCondition: {},
+    });
+  } catch (e) {
+    console.warn("[extensions-sw] DNR ruleset load failed:", e);
+    extDnrRuleset = null;
+  }
+  return extDnrRuleset;
+}
+function invalidateExtDnr() { extDnrLoaded = false; extDnrRuleset = null; }
+
+function destToResourceType(destination) {
+  const d = String(destination || "").toLowerCase();
+  const map = {
+    script: "script", images: "image", image: "image", style: "stylesheet",
+    stylesheet: "stylesheet", font: "font", fetch: "xmlhttprequest", xhr: "xmlhttprequest",
+    media: "media", object: "object", beacon: "beacon", "csp-report": "csp_report",
+    navigation: "main_frame", "navigate": "main_frame",
+  };
+  return map[d] || null;
+}
+
+async function dnrShouldBlock(request) {
+  try {
+    const ruleset = await loadExtDnrRuleset();
+    if (!ruleset) return null;
+    // Resolve the real target URL: bare requests carry it in x-bare-url.
+    let effectiveUrl = request.url;
+    try {
+      const bare = request.headers.get("x-bare-url");
+      if (bare) effectiveUrl = bare;
+    } catch { /* ignore */ }
+    const u = new URL(effectiveUrl);
+    const tail = u.pathname + u.search;
+    const ctx = {
+      host: u.hostname.toLowerCase(),
+      tail,
+      protocol: u.protocol,
+      initiatorHost: null,
+      resourceType: destToResourceType(request.destination),
+      method: request.method ? request.method.toLowerCase() : null,
+      firstParty: undefined,
+    };
+    const m = dnrMatcher.matchRules(ruleset, ctx);
+    if (!m) return null;
+    return m.action === "block" ? "block" : "allow";
+  } catch { return null; }
+}
 
 // ─── Browser identity ────────────────────────────────────────────────────────
 // The proxy must look like the browser that is actually running it. Hardcoding
@@ -265,6 +358,7 @@ async function stripResponseHeaders(response) {
 // (Scramjet/UV insert one), so a root-relative "/inject.js" resolves against
 // the real site and 404s instead of loading from the proxy origin.
 const INJECT_SRC = new URL("inject.js?v=2", self.location.href).href;
+const EXTENSIONS_SHIM_SRC = new URL("extensions-shim.js?v=1", self.location.href).href;
 
 // Repair double-encoded URL separators left by the rewriter (see s_sw.js).
 function repairUrlEntities(text) {
@@ -275,7 +369,7 @@ function injectFingerprint(response) {
   const ct = response.headers.get("content-type") || "";
   if (!ct.includes("text/html") || !response.body) return response;
   try {
-    const INJECT = `<script src="${INJECT_SRC}"></script>`;
+    const INJECT = `<script src="${INJECT_SRC}"></script><script src="${EXTENSIONS_SHIM_SRC}"></script>`;
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
 
@@ -348,7 +442,11 @@ function isLocalApiOrNavigationRequest(url) {
       p.startsWith("/uv.sw.js") ||
       p.startsWith("/s_sw.js") ||
       p.startsWith("/inject.js") ||
-      p.startsWith("/manifest.json")
+      p.startsWith("/manifest.json") ||
+      p.startsWith("/extensions-shim.js") ||
+      p.startsWith("/extensions-sw.js") ||
+      p.startsWith("/extensions-dnr-matcher.js") ||
+      p.startsWith("/extensions-inject.js")
     );
   } catch {
     return false;
@@ -368,8 +466,13 @@ async function handleRequest(event) {
     }
   }
 
+  // Extension declarativeNetRequest rules (enforced before adblock).
+  const dnrVerdict = await dnrShouldBlock(event.request);
+  if (dnrVerdict === "block") return new Response(null, { status: 204 });
+  const skipAdblock = dnrVerdict === "allow";
+
   // Adblock: block known ad/tracker requests
-  if (adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes("/cdn-cgi/"))) {
+  if (!skipAdblock && adblockEnabled && (isAdRequest(reqUrl) || reqUrl.includes("/cdn-cgi/"))) {
     adblockCount++;
     return new Response(null, { status: 204 });
   }
@@ -444,6 +547,30 @@ self.addEventListener("message", async (event) => {
   if (type === "REFERRER" && typeof data?.policy === "string") {
     self.__uvReferrerPolicy = data.policy;
   }
+  // Extension runtime: content script -> background (forward to extensions-sw.js)
+  if (type === EXT_MSG && data?.to === "background" && data?.id && data?.extensionId) {
+    extPending.set(data.id, event.source);
+    try { extCtrlBC.postMessage({ type: EXT_MSG, to: "background", id: data.id, extensionId: data.extensionId, message: data.message, tabId: data.tabId, frameId: data.frameId, origin: data.origin }); }
+    catch { extPending.delete(data.id); }
+    return;
+  }
+  // Extension runtime: background -> content-script reply, relay to the origin client
+  if (type === EXT_MSG_REPLY && data?.id) {
+    const client = extPending.get(data.id);
+    extPending.delete(data.id);
+    if (client) { try { client.postMessage({ type: EXT_MSG_REPLY, id: data.id, message: data.message }); } catch { /* client gone */ } }
+    return;
+  }
+  // Extension runtime: background -> content-script message (broadcast to clients)
+  if (type === EXT_MSG && data?.to === "content" && data?.extensionId) {
+    try {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of clients) {
+        try { client.postMessage({ type: EXT_MSG, to: "content", id: data.id, extensionId: data.extensionId, message: data.message, tabId: data.tabId, frameId: data.frameId, origin: data.origin }); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    return;
+  }
   // bare-mux getPort: the requester expects a real bare-mux SharedWorker
   // MessagePort transferred back on the port it sent (not a plain object —
   // that yields "Illegal invocation" / "invalid MessagePort").
@@ -468,4 +595,37 @@ self.addEventListener("message", async (event) => {
       }
     }
   }
+});
+
+// Extension control channel: replies from extensions-sw.js and background-initiated
+// messages are relayed to the appropriate controlled clients.
+extCtrlBC.onmessage = (event) => {
+  const d = event.data || {};
+  if (d.type === EXT_MSG_REPLY && d.id) {
+    const client = extPending.get(d.id);
+    extPending.delete(d.id);
+    if (client) { try { client.postMessage({ type: EXT_MSG_REPLY, id: d.id, message: d.message }); } catch { /* client gone */ } }
+    return;
+  }
+  if (d.type === EXT_MSG && d.to === "content" && d.extensionId) {
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        try { client.postMessage(d); } catch { /* ignore */ }
+      }
+    });
+    return;
+  }
+  if (d.type === "reload-extensions" || d.type === "dnr-updated") {
+    invalidateExtDnr();
+  }
+  if (d.type === "extensions-reloaded") {
+    invalidateExtDnr();
+  }
+};
+
+// Invalidate cached DNR ruleset whenever an extension is toggled/reloaded from
+// the app page (BroadcastChannel reaches this worker too).
+self.addEventListener("message", (event) => {
+  const d = event.data || {};
+  if (d.type === "reload-extensions" || d.type === "dnr-updated" || d.type === "extensions-reloaded") invalidateExtDnr();
 });

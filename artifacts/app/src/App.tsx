@@ -37,7 +37,9 @@ import { makeCodec } from "./lib/codec";
 import { useErrorHandler } from "./lib/errorContext";
 import { addHistory, getHistory, clearHistory, deleteHistoryEntry, searchHistory } from "./lib/history";
 import { getBookmarks, addBookmark, removeBookmark, searchBookmarks, isBookmarked } from "./lib/bookmarks";
-import { getExtensions, saveExtension, removeExtension, toggleExtension, patchExtensionArchive, type Extension } from "./lib/extensions";
+import { getExtensionMetas as getExtensions, getExtension, saveExtension, removeExtension, toggleExtension, setExtensionEnabled, metaFromBundle, type ExtensionBundle, type ExtensionMeta } from "./lib/extensions";
+import { contentScriptMatches, base64ToBytes } from "@workspace/extension-core";
+import { buildExtensionBundle } from "@workspace/extension-core";
 import { getDownloads, addDownload, removeDownload, clearDownloads, updateDownload, startDownload, setDownloadTransport, retryDownload, cancelDownload, formatBytes, formatSpeed, deriveFilename, saveBlob, subscribe, type DownloadEntry } from "./lib/downloads";
 import { loadWidgetConfig, saveWidgetConfig, toggleWidget, getGreeting, QUOTES, type WidgetType, type WidgetConfig, type Quote } from "./lib/widgets";
 import {
@@ -1189,6 +1191,16 @@ async function setupProxy(bareNum = 1, transportMode: TransportMode = "auto", wi
       }
       void reg.update().catch(() => { /* offline or blocked — keep the current worker */ });
     } catch { /* scope might already be claimed */ }
+
+    // Register the extension background host (extensions-sw.js). It does not
+    // handle fetch (the proxy SWs do); it runs background scripts, hosts
+    // chrome.runtime message listeners and persists DNR dynamic rules.
+    try {
+      await navigator.serviceWorker.register("/extensions-sw.js", {
+        scope: "/extensions-sw/",
+        updateViaCache: "none",
+      });
+    } catch { /* extension background host registration is non-fatal */ }
     // Scramjet keeps its own copy of the codec/transport config (IndexedDB +
     // its service worker). Push what Settings holds so a change applies now
     // instead of after the next reload.
@@ -3811,7 +3823,7 @@ function DownloadsPage({ onNavigate }: { onNavigate: (url: string) => void }) {
 // ─── Extensions management page ─────────────────────────────────────────────
 
 function ExtensionsPage({ extensions, onToggle, onDelete, onInstall, onReload, onClose }: {
-  extensions: Extension[];
+  extensions: ExtensionMeta[];
   onToggle: (id: string, enabled: boolean) => void;
   onDelete: (id: string) => void;
   onInstall: (file: File) => Promise<void>;
@@ -3820,8 +3832,8 @@ function ExtensionsPage({ extensions, onToggle, onDelete, onInstall, onReload, o
 }) {
   const [installing, setInstalling] = useState(false);
 
-  const builtin = extensions.filter(e => e.builtin);
-  const userInstalled = extensions.filter(e => !e.builtin);
+  const builtin = extensions.filter(e => e.source === "builtin");
+  const userInstalled = extensions.filter(e => e.source !== "builtin");
 
   return (
     <motion.div
@@ -3897,7 +3909,7 @@ function ExtensionsPage({ extensions, onToggle, onDelete, onInstall, onReload, o
                 <div key={ext.id} style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.65rem 0.75rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
                   <div style={{ width: 34, height: 34, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}
                     title={ext.name}>
-                    {ext.icon ? <img src={ext.icon} alt="" width={18} height={18} style={{ borderRadius: 4, objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} /> : <Blocks size={14} style={{ color: ext.enabled ? "var(--t-accent)" : "var(--t-text-muted)" }} />}
+                    {ext.iconDataUrl ? <img src={ext.iconDataUrl} alt="" width={18} height={18} style={{ borderRadius: 4, objectFit: "contain" }} onError={e => { (e.target as HTMLImageElement).style.opacity = "0"; }} /> : <Blocks size={14} style={{ color: ext.enabled ? "var(--t-accent)" : "var(--t-text-muted)" }} />}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}
@@ -5324,10 +5336,12 @@ function BrowserApp({
   const [fullscreen, setFullscreen] = useState(false);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [extensionsOpen, setExtensionsOpen] = useState(false);
-  const [extensions, setExtensions] = useState<Extension[]>([]);
+  const [extensions, setExtensions] = useState<ExtensionMeta[]>([]);
   const [extensionsLoading, setExtensionsLoading] = useState(true);
   const [manageExtensionsOpen, setManageExtensionsOpen] = useState(false);
   const extensionsRect = useRef<{ top: number; left: number; width: number; height: number } | null>(null);
+  /** Extension bundles keyed by id, loaded on demand for content-script injection. */
+  const extensionBundles = useRef<Map<string, ExtensionBundle>>(new Map());
   const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
     try { return localStorage.getItem(WELCOME_KEY) !== "1"; } catch { return true; }
   });
@@ -5755,7 +5769,7 @@ function BrowserApp({
       if (e.data?.type === "unstable-location-change") {
         try {
           for (const [id, el] of Object.entries(iframeRefs.current)) {
-            if (el && el.contentWindow === e.source) { syncTabFromFrame(id, e.data.navType); break; }
+            if (el && el.contentWindow === e.source) { syncTabFromFrame(id, e.data.navType); const tab = tabs.find(t => t.id === id); void injectContentScriptsForFrame(id, el, decodeProxyUrl(tab?.currentUrl || tab?.url || el.contentWindow?.location.href || '')); break; }
           }
         } catch { /* ignore */ }
         return;
@@ -6513,39 +6527,104 @@ function BrowserApp({
     try { setExtensions(await getExtensions()); } finally { setExtensionsLoading(false); }
   }
 
+  async function broadcastExtensionReload() {
+    // Tell the proxy service workers to (re)load extension backgrounds and
+    // invalidate the compiled DNR ruleset from IndexedDB.
+    try {
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: "reload-extensions" });
+      }
+    } catch { /* ignore */ }
+    try {
+      new BroadcastChannel("__unstable_ext_ctrl").postMessage({ type: "reload-extensions" });
+    } catch { /* ignore */ }
+  }
+
   async function handleToggleExtension(id: string, enabled: boolean) {
     await toggleExtension(id, enabled);
     setExtensions(prev => prev.map(e => e.id === id ? { ...e, enabled } : e));
+    void broadcastExtensionReload();
   }
 
   async function handleDeleteExtension(id: string) {
     await removeExtension(id);
     setExtensions(prev => prev.filter(e => e.id !== id));
+    void broadcastExtensionReload();
   }
 
   async function handleInstallExtension(file: File): Promise<void> {
     const arrayBuffer = await file.arrayBuffer();
-    const { patched, manifest, error } = await patchExtensionArchive(arrayBuffer, file.name);
-    if (error) {
-      alert(error); // toast would be nicer; keep it simple for now
-      return;
+    const bytes = new Uint8Array(arrayBuffer);
+    try {
+      const { bundle } = await buildExtensionBundle(bytes, { source: "file", sourceFile: file.name });
+      await saveExtension(bundle);
+      extensionBundles.current.set(bundle.id, bundle);
+      setExtensions(prev => [metaFromBundle(bundle), ...prev]);
+      void broadcastExtensionReload();
+    } catch (err) {
+      alert(`Failed to install extension: ${err instanceof Error ? err.message : String(err)}`);
     }
-    const ext: Extension = {
-      id: `ext-${crypto.randomUUID()}`,
-      name: manifest.name || file.name.replace(/\.(crx|zip)$/i, ""),
-      version: manifest.version || "1.0.0",
-      description: manifest.description || "",
-      icon: manifest.icons?.slice(-1)[0]?.url,
-      enabled: true,
-      installed: true,
-      builtin: false,
-      entryPoint: undefined,
-      sourceFile: file.name,
-      permissions: manifest.permissions || [],
-      installedAt: Date.now(),
-    };
-    await saveExtension(ext);
-    setExtensions(prev => [ext, ...prev]);
+  }
+
+  // ─── Content-script injection ─────────────────────────────────────────────
+  // Injects matching content scripts (JS wrapped through the extension shim so
+  // every `chrome.*` reference is scoped to the owning extension, and CSS) into
+  // a proxied iframe. Runs after the document loads (document_idle semantics
+  // for v1; document_start scripts run on the next navigation).
+
+  async function getExtensionBundle(extensionId: string): Promise<ExtensionBundle | null> {
+    const cached = extensionBundles.current.get(extensionId);
+    if (cached) return cached;
+    try {
+      const bundle = await getExtension(extensionId);
+      if (bundle) extensionBundles.current.set(extensionId, bundle);
+      return bundle;
+    } catch { return null; }
+  }
+
+  function injectCssIntoFrame(doc: Document, css: string, extensionId: string): void {
+    const el = doc.createElement("style");
+    el.id = `__unstable-css-${extensionId}`;
+    el.textContent = css;
+    (doc.head || doc.documentElement).appendChild(el);
+  }
+
+  async function injectContentScriptsForFrame(tabId: string, iframe: HTMLIFrameElement, tabUrl: string): Promise<void> {
+    const doc = iframe.contentDocument;
+    if (!doc) return;
+    const enabled = extensions.filter(e => e.enabled);
+    for (const ext of enabled) {
+      const contentScripts = ext.contentScripts || [];
+      if (!contentScripts.length) continue;
+      for (const cs of contentScripts) {
+        if (!contentScriptMatches(cs, tabUrl, true)) continue; // top frame
+        const bundle = await getExtensionBundle(ext.id);
+        if (!bundle) continue;
+        // Inject CSS.
+        for (const cssPath of cs.css) {
+          const file = bundle.files[cssPath];
+          if (!file) continue;
+          try {
+            const cssText = file.enc === "text" ? file.data : new TextDecoder().decode(base64ToBytes(file.data));
+            injectCssIntoFrame(doc, cssText, ext.id);
+          } catch { /* ignore individual css failures */ }
+        }
+        // Inject JS (wrapped so chrome.* is scoped to this extension).
+        for (const jsPath of cs.js) {
+          const file = bundle.files[jsPath];
+          if (!file) continue;
+          try {
+            const source = file.enc === "text" ? file.data : new TextDecoder().decode(base64ToBytes(file.data));
+            const wrapped = `((function(){const shim=window.__unstableExtensionShim;if(!shim)return;const wrapped=shim.wrapContentScript(${JSON.stringify(source)},${JSON.stringify(ext.id)},${JSON.stringify(tabId)});const s=document.createElement("script");s.textContent=wrapped;(document.head||document.documentElement).appendChild(s);s.remove();}))();`;
+            const s = doc.createElement("script");
+            s.id = `__unstable-cs-${ext.id}-${jsPath.replace(/[^a-zA-Z0-9]/g, "_")}`;
+            s.textContent = wrapped;
+            (doc.head || doc.documentElement).appendChild(s);
+            s.remove();
+          } catch { /* ignore individual js failures */ }
+        }
+      }
+    }
   }
 
   function completeWelcome(choices: WelcomeChoices | null) {
@@ -6955,6 +7034,8 @@ function BrowserApp({
           try {
             const iframe = iframeRefs.current[tab.id];
             if (iframe) {
+              // Inject content scripts for enabled extensions matching this page.
+              void injectContentScriptsForFrame(tab.id, iframe, decodeProxyUrl(tab.currentUrl || tab.url));
               const doc = iframe.contentDocument;
               const title = doc?.title || tab.title;
               const liveHrefRaw = (() => { try { return iframe.contentWindow?.location.href || ""; } catch { return ""; } })();
