@@ -32,6 +32,7 @@ const GamesPage = lazy(() => import("./components/GamesPage").then(m => ({ defau
 const ReleasesPage = lazy(() => import("./components/ReleasesPage").then(m => ({ default: m.ReleasesPage })));
 const NotFound = lazy(() => import("./pages/not-found"));
 const StorePage = lazy(() => import("./components/StorePage").then(m => ({ default: m.default })));
+const ForgePage = lazy(() => import("./components/ForgePage").then(m => ({ default: m.default })));
 
 import type { CodecType } from "./lib/codec";
 import { makeCodec } from "./lib/codec";
@@ -6369,7 +6370,7 @@ function BrowserApp({
         updateTab(tabId, { url: "", currentUrl: "", title: "New Tab", favicon: "", loading: false, lastProxyUrl: undefined });
         return;
       }
-      if (["settings", "credits", "ai", "chat", "dm", "blank", "tos", "privacy", "games", "history", "bookmarks", "downloads", "profile", "releases", "store"].includes(page)) {
+      if (["settings", "credits", "ai", "chat", "dm", "blank", "tos", "privacy", "games", "history", "bookmarks", "downloads", "profile", "releases", "store", "forge"].includes(page)) {
         // Signed out: prompt in place instead of opening the page, then follow
         // through to it once authentication succeeds.
         const needsAuth = page === "ai" || page === "chat" || page === "dm" || page === "profile";
@@ -6990,6 +6991,11 @@ function BrowserApp({
     if (tab.url === "unstable://store") return (
       <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Store...</div>}>
         <StorePage extensions={extensions} onExtensionsChanged={loadExtensions} />
+      </Suspense>
+    );
+    if (tab.url === "unstable://forge") return (
+      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Forge...</div>}>
+        <ForgePage user={user} profile={profile} session={session} onAuthenticated={onAuthenticated} onExtensionsChanged={loadExtensions} extensions={extensions} />
       </Suspense>
     );
     if (tab.url === "unstable://releases") return (

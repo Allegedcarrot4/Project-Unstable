@@ -82,3 +82,37 @@ export function requireDeviceId(raw: unknown): string {
   }
   return deviceId;
 }
+
+// ─── Admin gating ───────────────────────────────────────────────────────────
+// Forge (and other privileged endpoints) are admin-gated. Admins are configured
+// via a comma-separated list of user ids (ADMIN_USER_IDS) and/or emails
+// (ADMIN_EMAILS) in the root .env. This avoids requiring a database migration
+// before an admin can be established.
+
+export function adminUserIds(): string[] {
+  const raw = process.env.ADMIN_USER_IDS?.trim();
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+export function adminEmails(): string[] {
+  const raw = process.env.ADMIN_EMAILS?.trim();
+  if (!raw) return [];
+  return raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+export function isAdminUser(user: { id?: string | null; email?: string | null } | null): boolean {
+  if (!user) return false;
+  const ids = new Set(adminUserIds());
+  if (user.id && ids.has(user.id)) return true;
+  const emails = new Set(adminEmails());
+  if (user.email && emails.has(user.email.toLowerCase())) return true;
+  return false;
+}
+
+export function requireAdmin(user: { id?: string | null; email?: string | null } | null): { ok: true } | { ok: false; reason: string } {
+  if (!isAdminUser(user)) {
+    return { ok: false, reason: "Forge is admin-only. Set ADMIN_USER_IDS or ADMIN_EMAILS." };
+  }
+  return { ok: true };
+}
