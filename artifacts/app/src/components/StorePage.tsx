@@ -74,6 +74,7 @@ export default function StorePage({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [installing, setInstalling] = useState<Record<string, boolean>>({});
   const [detailCache, setDetailCache] = useState<Record<string, CwsDetail>>({});
+  const [downloadError, setDownloadError] = useState<{ storeId: string; message: string } | null>(null);
   const [compatOpen, setCompatOpen] = useState<{ meta: ExtensionMeta } | null>(null);
   const installedIds = useMemo(() => new Set(extensions.map((e) => e.id)), [extensions]);
   // Icon URLs that failed to load; falls back to the placeholder icon.
@@ -157,6 +158,7 @@ export default function StorePage({
   const installByStoreId = useCallback(async (storeId: string) => {
     if (!isStoreId(storeId)) return;
     setInstalling((prev) => ({ ...prev, [storeId]: true }));
+    setDownloadError(null);
     try {
       // 1. Download the CRX from the API proxy.
       const res = await fetch(`${API_BASE}/extensions/download/${encodeURIComponent(storeId)}`, {
@@ -164,9 +166,16 @@ export default function StorePage({
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `Download failed (${res.status}).`);
+        throw new Error(err.error || `Download failed (HTTP ${res.status}).`);
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length === 0) {
+        throw new Error("Empty CRX payload from Chrome Web Store.");
+      }
+      const magic = new TextDecoder().decode(bytes.slice(0, 4));
+      if (magic !== "Cr24") {
+        throw new Error("Chrome Web Store did not return a CRX archive.");
+      }
 
       // 2. Convert locally to an Unstable bundle (never republish).
       const { bundle } = await buildExtensionBundle(bytes, {
@@ -180,10 +189,19 @@ export default function StorePage({
       setInstalling((prev) => { const next = { ...prev }; delete next[storeId]; return next; });
       await refreshExtensions();
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[store] install failed", storeId, err);
+      setDownloadError({ storeId, message });
       setInstalling((prev) => { const next = { ...prev }; delete next[storeId]; return next; });
-      alert(`Failed to install "${storeId}": ${err instanceof Error ? err.message : String(err)}`);
+      alert(`Failed to install "${storeId}": ${message}`);
     }
   }, [refreshExtensions]);
+
+  // Direct CRX download fallback (bypasses conversion, saves the .crx file).
+  const downloadCrx = useCallback((storeId: string) => {
+    if (!isStoreId(storeId)) return;
+    window.location.href = `${API_BASE}/extensions/download/${encodeURIComponent(storeId)}`;
+  }, []);
 
   const isInstalled = (id: string) => installedIds.has(id);
 
@@ -203,6 +221,18 @@ export default function StorePage({
           Back to browsing
         </button>
       </div>
+
+      {downloadError && (
+        <div style={{ padding: "0.75rem 1.5rem", background: "rgba(248,113,113,0.1)", border: "1px solid rgba(248,113,113,0.3)", color: "#f87171", fontSize: "0.68rem", fontFamily: "'Space Grotesk', sans-serif", marginBottom: "0.75rem" }}>
+          <strong>Install failed for {downloadError.storeId}:</strong> {downloadError.message}
+          <button
+            onClick={() => setDownloadError(null)}
+            style={{ marginLeft: "0.75rem", background: "transparent", border: "none", color: "#f87171", fontSize: "0.62rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif", textDecoration: "underline" }}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
 
       <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem 1.5rem", display: "flex", flexDirection: "column", gap: "1rem" }}>
         {/* Top 10 catalog */}
@@ -242,12 +272,20 @@ export default function StorePage({
                     ) : installing[c.storeId] ? (
                       <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
                     ) : (
-                      <button
-                        onClick={() => void installByStoreId(c.storeId)}
-                        style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                      >
-                        Add to Unstable
-                      </button>
+                      <>
+                        <button
+                          onClick={() => void installByStoreId(c.storeId)}
+                          style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                        >
+                          Add to Unstable
+                        </button>
+                        <button
+                          onClick={() => void downloadCrx(c.storeId)}
+                          style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                        >
+                          CRX
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -314,12 +352,20 @@ export default function StorePage({
                     ) : installing[r.storeId] ? (
                       <span style={{ fontSize: "0.58rem", color: "var(--t-accent)" }}>Installing…</span>
                     ) : (
-                      <button
-                        onClick={() => void installByStoreId(r.storeId)}
-                        style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
-                      >
-                        Add to Unstable
-                      </button>
+                      <>
+                        <button
+                          onClick={() => void installByStoreId(r.storeId)}
+                          style={{ background: "rgba(100,100,255,0.1)", border: "1px solid rgba(100,100,255,0.35)", color: "#7c83ff", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                        >
+                          Add to Unstable
+                        </button>
+                        <button
+                          onClick={() => void downloadCrx(r.storeId)}
+                          style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.2)", color: "rgba(255,255,255,0.6)", borderRadius: "4px", padding: "0.22rem 0.55rem", fontSize: "0.6rem", cursor: "pointer", fontFamily: "'Space Grotesk', sans-serif" }}
+                        >
+                          CRX
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
