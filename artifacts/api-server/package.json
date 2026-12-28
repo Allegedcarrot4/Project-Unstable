@@ -21,6 +21,7 @@
     "@tomphttp/bare-server-node": "^2.0.6",
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
+    "@workspace/extension-core": "workspace:*",
     "dotenv": "^17.4.2",
     "drizzle-orm": "catalog:",
     "fastify": "^5.8.5",
