@@ -419,6 +419,38 @@
       TAB_STATUS_COMPLETE: "complete",
     };
 
+    // ── scripting ──
+    const scripting = {
+      executeScript: (details, cb) => {
+        if (!IS_WINDOW) { if (cb) cb(undefined); return; }
+        try {
+          if (details.code) {
+            const s = document.createElement("script");
+            s.textContent = details.code;
+            (document.head || document.documentElement).appendChild(s);
+            s.remove();
+          }
+          if (cb) cb([]);
+        } catch (err) { if (cb) cb(undefined, { error: err.message }); }
+      },
+      insertCSS: (details, cb) => {
+        if (!IS_WINDOW) { if (cb) cb(undefined); return; }
+        try {
+          const css = details.css || "";
+          const s = document.createElement("style");
+          s.textContent = css;
+          (document.head || document.documentElement).appendChild(s);
+          if (cb) cb([]);
+        } catch (err) { if (cb) cb(undefined, { error: err.message }); }
+      },
+      removeCSS: () => { /* no-op v1 */ },
+      registerContentScripts: (scripts, cb) => { if (cb) cb([]); return []; },
+      updateContentScripts: (scripts, cb) => { if (cb) cb([]); return []; },
+      unregisterContentScripts: (ids, cb) => { if (cb) cb(); return true; },
+      getRegisteredContentScripts: (cb) => { if (cb) cb([]); },
+      ExecutionWorld: { MAIN: "MAIN", ISOLATED: "ISOLATED" },
+    };
+
     // ── i18n ──
     const i18n = {
       getMessage: (key, options) => {
@@ -654,6 +686,7 @@
       runtime,
       storage,
       tabs,
+      scripting,
       i18n,
       declarativeNetRequest: dnr,
       action,

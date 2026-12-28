@@ -31,6 +31,7 @@ const DMChat = lazy(() => import("./components/DMChat").then(m => ({ default: m.
 const GamesPage = lazy(() => import("./components/GamesPage").then(m => ({ default: m.GamesPage })));
 const ReleasesPage = lazy(() => import("./components/ReleasesPage").then(m => ({ default: m.ReleasesPage })));
 const NotFound = lazy(() => import("./pages/not-found"));
+const StorePage = lazy(() => import("./components/StorePage").then(m => ({ default: m.default })));
 
 import type { CodecType } from "./lib/codec";
 import { makeCodec } from "./lib/codec";
@@ -6368,7 +6369,7 @@ function BrowserApp({
         updateTab(tabId, { url: "", currentUrl: "", title: "New Tab", favicon: "", loading: false, lastProxyUrl: undefined });
         return;
       }
-      if (["settings", "credits", "ai", "chat", "dm", "blank", "tos", "privacy", "games", "history", "bookmarks", "downloads", "profile", "releases"].includes(page)) {
+      if (["settings", "credits", "ai", "chat", "dm", "blank", "tos", "privacy", "games", "history", "bookmarks", "downloads", "profile", "releases", "store"].includes(page)) {
         // Signed out: prompt in place instead of opening the page, then follow
         // through to it once authentication succeeds.
         const needsAuth = page === "ai" || page === "chat" || page === "dm" || page === "profile";
@@ -6986,6 +6987,11 @@ function BrowserApp({
     if (tab.url === "unstable://bookmarks") return <BookmarksPage onNavigate={u => handleNavigate(u, tab.id)} />;
     if (tab.url === "unstable://downloads") return <DownloadsPage onNavigate={u => handleNavigate(u, tab.id)} />;
     if (tab.url === "unstable://extensions") return <ExtensionsPage extensions={extensions} onToggle={handleToggleExtension} onDelete={handleDeleteExtension} onInstall={handleInstallExtension} onReload={loadExtensions} onClose={() => handleNavigate("unstable://newtab", activeTabId)} />;
+    if (tab.url === "unstable://store") return (
+      <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Store...</div>}>
+        <StorePage extensions={extensions} onExtensionsChanged={loadExtensions} />
+      </Suspense>
+    );
     if (tab.url === "unstable://releases") return (
       <Suspense fallback={<div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "rgba(255,255,255,0.3)", fontSize: "0.7rem", fontFamily: "'Space Grotesk', sans-serif" }}>Loading Releases...</div>}>
         <ReleasesPage />
