@@ -76,6 +76,22 @@ export default function StorePage({
   const [detailCache, setDetailCache] = useState<Record<string, CwsDetail>>({});
   const [compatOpen, setCompatOpen] = useState<{ meta: ExtensionMeta } | null>(null);
   const installedIds = useMemo(() => new Set(extensions.map((e) => e.id)), [extensions]);
+  // Icon URLs that failed to load; falls back to the placeholder icon.
+  const [failedIcons, setFailedIcons] = useState<Set<string>>(new Set());
+
+  const fetchDetail = useCallback(async (storeId: string): Promise<CwsDetail | null> => {
+    if (detailCache[storeId]) return detailCache[storeId];
+    try {
+      const res = await fetch(`${API_BASE}/extensions/detail/${encodeURIComponent(storeId)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      setDetailCache((prev) => ({ ...prev, [storeId]: data }));
+      return data;
+    } catch { return null; }
+  }, []);
+
 
   const refreshExtensions = useCallback(async () => {
     try {
@@ -97,6 +113,17 @@ export default function StorePage({
       finally { setCatalogLoaded(true); }
     })();
   }, []);
+
+  // Pre-fetch CWS detail for every catalog item so their icons + descriptions
+  // are available immediately in the store listing.
+  useEffect(() => {
+    if (!catalogLoaded || catalog.length === 0) return;
+    (async () => {
+      for (const c of catalog) {
+        await fetchDetail(c.storeId);
+      }
+    })();
+  }, [catalogLoaded, catalog, fetchDetail]);
 
   const handleSearch = useCallback(async (q: string) => {
     const trimmed = q.trim();
@@ -126,18 +153,6 @@ export default function StorePage({
     }
   }, []);
 
-  const fetchDetail = useCallback(async (storeId: string): Promise<CwsDetail | null> => {
-    if (detailCache[storeId]) return detailCache[storeId];
-    try {
-      const res = await fetch(`${API_BASE}/extensions/detail/${encodeURIComponent(storeId)}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      setDetailCache((prev) => ({ ...prev, [storeId]: data }));
-      return data;
-    } catch { return null; }
-  }, [detailCache]);
 
   const installByStoreId = useCallback(async (storeId: string) => {
     if (!isStoreId(storeId)) return;
@@ -203,7 +218,19 @@ export default function StorePage({
               {catalogWithDetail.map((c) => (
                 <div key={c.storeId} style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.6rem 0.7rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
                   <div style={{ width: 32, height: 32, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
-                    {c.detail?.icon ? <img src={c.detail.icon} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />}
+                    {c.detail?.icon && !failedIcons.has(c.detail.icon) ? (
+                      <img
+                        src={c.detail.icon}
+                        alt=""
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        onError={(e) => {
+                          setFailedIcons((prev) => { const next = new Set(prev); next.add(c.detail!.icon!); return next; });
+                          (e.target as HTMLImageElement).style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />
+                    )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}>{c.name}</div>
@@ -263,7 +290,19 @@ export default function StorePage({
               searchResults.map((r) => (
                 <div key={r.storeId} style={{ display: "flex", alignItems: "center", gap: "0.65rem", padding: "0.6rem 0.7rem", borderRadius: "8px", background: "var(--t-bg-secondary)", border: "1px solid var(--t-border-light)" }}>
                   <div style={{ width: 32, height: 32, borderRadius: 6, background: "var(--t-bg-tertiary)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden" }}>
-                    {r.icon ? <img src={r.icon} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />}
+                    {r.icon && !failedIcons.has(r.icon) ? (
+                      <img
+                        src={r.icon}
+                        alt=""
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        onError={(e) => {
+                          setFailedIcons((prev) => { const next = new Set(prev); next.add(r.icon!); return next; });
+                          (e.target as HTMLImageElement).style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <Blocks size={14} style={{ color: "var(--t-text-muted)" }} />
+                    )}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 500, color: "var(--t-text)" }}>{r.name}</div>
