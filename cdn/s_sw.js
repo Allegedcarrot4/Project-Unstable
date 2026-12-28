@@ -5,55 +5,158 @@ let sw = null;
 let configPromise = null;
 let adblockEnabled = true;
 
-// ─── Adblock rules ──────────────────────────────────────────────────────────
-// Fast O(1) hostname Set — same logic as sw.js
+importScripts('blocklist-rules.js');
 
-const AD_HOST_SET = new Set([
-  "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
-  "pagead2.googlesyndication.com", "adservice.google.com", "adsrvr.org", "adnxs.com",
-  "ads.pubmatic.com", "adzerk.net", "advertising.com", "media.net", "amazon-adsystem.com",
-  "casalemedia.com", "criteo.com", "criteo.net", "contextweb.com", "indexww.com",
-  "openx.net", "pubmatic.com", "rubiconproject.com", "sharethrough.com", "sovrn.com",
-  "taboola.com", "teads.tv", "thetradedesk.com", "tremorhub.com", "tribalfusion.com",
-  "triplelift.com", "yieldmo.com", "yieldmanager.com", "yieldoptimizer.com",
-  "yieldtraffic.com", "serving-sys.com", "adition.com", "admicro.vn",
-  "adscale.de", "adform.net", "adfox.ru", "adriver.ru", "adspirit.de",
-  "adsafeprotected.com", "adsafemedia.com",
-  "facebook.net", "connect.facebook.net", "analytics.twitter.com",
-  "ads.linkedin.com", "bat.bing.com", "ct.pinterest.com",
-  "ads.tiktok.com", "ads.reddit.com",
-  "hotjar.com", "mouseflow.com", "fullstory.com", "sentry.io", "bugsnag.com",
-  "scorecardresearch.com", "quantserve.com", "comscore.com", "outbrain.com",
-  "js.hs-analytics.net", "ads.yahoo.com", "analytics.yahoo.com", "gemini.yahoo.com",
-  "adserver.yahoo.com", "securepubads.g.doubleclick.net",
-  "exelator.com", "moatads.com", "moat.com",
-  "adsymptotic.com", "bluekai.com", "demdex.net", "krxd.net",
-  "rlcdn.com", "turn.com",
-]);
+// ─── Easylist-backed blocklist ──────────────────────────────────────────────
+// Parsed by scripts/blocklist/build.mjs from easylist and emitted as
+// blocklist-rules.js (loaded above via importScripts). Rules fall into:
+//   * host rules       — block whole domain + subdomains
+//   * path rules       — block domain + path prefix
+//   * substring rules  — substring match against host+pathname
+//   * regex rules      — regex match against the full URL
+// Each has a matching EXCEPTION_* set that overrides blocks (Adblock @@ rules).
+// Element hiding (## rules) is injected as a <style> tag into HTML documents.
 
-const AD_PATH_REGEXES = [
-  /googletagmanager\.com\/(gtm\.js|gtag\/|ns\.html)/i,
-  /yahoo\.com\/(ssp|adserver)\//i,
-  /facebook\.com\/tr\//i,
-  /pinterest\.com\/ct\//i,
-  /tiktok\.com\/analytics\//i,
-  /redditstatic\.com\/ads\//i,
-  /amazon-adsystem\.com\/aax2\//i,
-  /cdn\.onesignal\.com\/sdks\//i,
-  /onesignal\.com\/api\//i,
-];
+function ruleMatches(entry, url) {
+  try {
+    return new RegExp(entry.reSource || "", "i").test(url);
+  } catch { return false; }
+}
+
+function substringMatches(entry, u) {
+  let s = u.hostname + u.pathname;
+  if (entry.anchoredStart) {
+    if (!s.startsWith(entry.sub)) return false;
+  } else if (!s.includes(entry.sub)) return false;
+  if (entry.anchoredEnd && !s.endsWith(entry.sub)) return false;
+  return true;
+}
+
+function hostBlocked(host) {
+  if (self.BLOCK_HOSTNAMES && self.BLOCK_HOSTNAMES.has(host)) return true;
+  const parts = host.split(".");
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (self.BLOCK_HOSTNAMES.has(parts.slice(i).join("."))) return true;
+  }
+  return false;
+}
+
+function hostExcepted(host) {
+  if (self.EXCEPTION_HOSTNAMES && self.EXCEPTION_HOSTNAMES.has(host)) return true;
+  const parts = host.split(".");
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (self.EXCEPTION_HOSTNAMES.has(parts.slice(i).join("."))) return true;
+  }
+  return false;
+}
+
+function elementCssFor(host) {
+  let css = "";
+  if (self.ELEMENT_GLOBAL) css += self.ELEMENT_GLOBAL + "\n";
+  const parts = host.split(".");
+  for (let i = 1; i < parts.length; i++) {
+    const d = parts.slice(i).join(".");
+    if (self.ELEMENT_BY_DOMAIN && self.ELEMENT_BY_DOMAIN[d]) {
+      css += self.ELEMENT_BY_DOMAIN[d] + "\n";
+    }
+  }
+  return css;
+}
+
+function hostMatches(ruleHost, urlHost) {
+  const h = urlHost.toLowerCase();
+  return h === ruleHost.toLowerCase() || h.endsWith("." + ruleHost.toLowerCase());
+}
 
 function isAdRequest(url) {
   try {
     const u = new URL(url);
     const host = u.hostname;
-    if (AD_HOST_SET.has(host)) return true;
-    const parts = host.split(".");
-    for (let i = 1; i < parts.length - 1; i++) {
-      if (AD_HOST_SET.has(parts.slice(i).join("."))) return true;
+
+    // Exceptions first: never block an excepted request.
+    if (hostExcepted(host)) return false;
+    if (self.EXCEPTION_PATH_RULES) {
+      for (const e of self.EXCEPTION_PATH_RULES) {
+        if (e.host && hostMatches(e.host, host) && ruleMatches(e, url)) return false;
+      }
     }
-    return AD_PATH_REGEXES.some(r => r.test(host + u.pathname));
+    if (self.EXCEPTION_SUBSTRINGS) {
+      for (const e of self.EXCEPTION_SUBSTRINGS) {
+        if (substringMatches(e, u)) return false;
+      }
+    }
+    if (self.EXCEPTION_REGEXES) {
+      for (const e of self.EXCEPTION_REGEXES) {
+        try { if (new RegExp(e.source, e.flags).test(url)) return false; } catch {}
+      }
+    }
+
+    // Blocks.
+    if (hostBlocked(host)) return true;
+    if (self.BLOCK_PATH_RULES) {
+      for (const e of self.BLOCK_PATH_RULES) {
+        if (hostMatches(e.host, host) && ruleMatches(e, url)) return true;
+      }
+    }
+    if (self.BLOCK_SUBSTRINGS) {
+      for (const e of self.BLOCK_SUBSTRINGS) {
+        if (substringMatches(e, u)) return true;
+      }
+    }
+    if (self.BLOCK_REGEXES) {
+      for (const e of self.BLOCK_REGEXES) {
+        try { if (new RegExp(e.source, e.flags).test(url)) return true; } catch {}
+      }
+    }
+    return false;
   } catch { return false; }
+}
+
+// Inject element-hiding CSS into an HTML document response.
+function injectElementHiding(response, url) {
+  const ct = response.headers.get("content-type") || "";
+  if (!ct.includes("text/html") || !response.body) return response;
+  try {
+    let host = "";
+    try { host = new URL(url).hostname; } catch { return response; }
+    const css = elementCssFor(host);
+    if (!css) return response;
+    const INJECT = `<style id="unstable-element-hiding">${css}</style>`;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let injected = false;
+    let buffered = "";
+
+    const transformed = new TransformStream({
+      transform(chunk, controller) {
+        const text = decoder.decode(chunk, { stream: true });
+        if (!text) return;
+        if (injected) { controller.enqueue(encoder.encode(text)); return; }
+        buffered += text;
+        const match = /<head(?:\s[^>]*)?>/i.exec(buffered);
+        if (match) {
+          const at = match.index + match[0].length;
+          controller.enqueue(encoder.encode(buffered.slice(0, at) + INJECT + buffered.slice(at)));
+          buffered = "";
+          injected = true;
+        } else if (buffered.length > 64 * 1024) {
+          controller.enqueue(encoder.encode(buffered));
+          buffered = "";
+        }
+      },
+      flush(controller) {
+        const text = decoder.decode();
+        controller.enqueue(encoder.encode(buffered + text + (injected ? "" : INJECT)));
+        buffered = "";
+      },
+    });
+
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return new Response(response.body.pipeThrough(transformed), {
+      status: response.status, statusText: response.statusText, headers,
+    });
+  } catch { return response; }
 }
 
 function injectFingerprint(response) {
@@ -142,6 +245,7 @@ self.addEventListener('fetch', (ev) => {
             status: response.status, statusText: response.statusText, headers: stripped,
           });
           finalResponse = await injectFingerprint(finalResponse);
+          if (adblockEnabled) finalResponse = await injectElementHiding(finalResponse, ev.request.url);
           return finalResponse;
         } catch (err) {
           return new Response("Scramjet SW Error: " + err, { status: 500 });
